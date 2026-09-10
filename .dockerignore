@@ -1,0 +1,11 @@
+node_modules
+.next
+.vinext
+.wrangler
+dist
+.git
+*.log
+tsconfig.tsbuildinfo
+.env
+.env.*
+!.env.example
