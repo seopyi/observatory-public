@@ -189,6 +189,8 @@ try {
     ['--sell-tax', 'sellTaxBps'],
   ])
     if (text(flag) !== null) settings[key] = number(flag, 0);
+  if (text('--fresh-marks') !== null)
+    settings.requireFreshMarks = number('--fresh-marks', 1);
   if (text('--trend-only') !== null)
     settings.swingTrendOnly = number('--trend-only', 0);
   if (text('--index-sma200') !== null)

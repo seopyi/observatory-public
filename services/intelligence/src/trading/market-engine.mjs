@@ -933,6 +933,11 @@ export function updateMarketState(previous, frame, now = Date.now()) {
     state.priceHistory = Object.fromEntries(newest);
   }
   const enhanced = state.strategyVersion === 'evidence-router-v2';
+  // A quote round can be fill-only. The replay uses it for the opening prices:
+  // orders decided on the previous close fill there and stops still fire, but
+  // no new entry is invented on a price the decision never saw. Live rounds
+  // never set it, so they keep deciding on every quote.
+  const entriesAllowed = frame.entriesAllowed !== false;
   const observation =
     enhanced &&
     state.comparison &&
@@ -1000,9 +1005,11 @@ export function updateMarketState(previous, frame, now = Date.now()) {
   // every position it holds has a fresh mark again. Exits stay open: they need
   // a fresh quote of their own anyway.
   const unpricedBooks = new Set(
-    state.positions
-      .filter((position) => position.markStale)
-      .map((position) => position.currency),
+    state.config.requireFreshMarks === 0
+      ? []
+      : state.positions
+          .filter((position) => position.markStale)
+          .map((position) => position.currency),
   );
   riskCheck(state, now);
   if (state.status === 'running') {
@@ -1275,6 +1282,8 @@ export function updateMarketState(previous, frame, now = Date.now()) {
               ? { kind: 'partial', quantity: exit.quantity }
               : {},
           );
+      } else if (!entriesAllowed) {
+        continue;
       } else if (
         assessment.eligible &&
         ((!observation && !swing) || canFundPortfolio(state, instrument)) &&

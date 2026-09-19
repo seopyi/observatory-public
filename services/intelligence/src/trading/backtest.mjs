@@ -249,7 +249,15 @@ export function buildSessionFrames({
         benchmarks.push({ ...built, regime: classifyRegime(built, clock) });
       else instruments.push(built);
     }
-    return { collectedAt: at, instruments, benchmarks };
+    return {
+      collectedAt: at,
+      instruments,
+      benchmarks,
+      // The open is where yesterday's decisions fill; deciding again there would
+      // queue orders the same session's close cancels as expired, holding
+      // position slots against the decisions that can actually fill.
+      entriesAllowed: fillsNextSession,
+    };
   };
   return [
     {
@@ -268,6 +276,24 @@ export function buildSessionFrames({
         fillsNextSession: true,
       }),
     },
+  ];
+}
+
+/**
+ * Every symbol the replay must quote this session. Holdings and open orders
+ * stay on the list whether or not they are still candidates: a pending order
+ * with no quote cannot fill and would sit unfilled until its session passes,
+ * and an unquoted holding cannot be valued or exited. The live engine watches
+ * both for the same reason.
+ */
+export function trackedSymbols(candidates, state, benchmarks = BENCHMARKS) {
+  return [
+    ...new Set([
+      ...candidates.map((row) => row.symbol),
+      ...(state.positions ?? []).map((position) => position.symbol),
+      ...(state.pending ?? []).map((order) => order.symbol),
+      ...benchmarks.map((benchmark) => benchmark.symbol),
+    ]),
   ];
 }
 
@@ -398,13 +424,7 @@ export async function runBacktest(
     const nextSessionDate = sessions[index + 1] ?? sessionDate;
     const universe = await reconstructUniverse(pool, sessionDate);
     for (const line of universe.limitations) limitations.add(line);
-    const symbols = [
-      ...new Set([
-        ...universe.candidates.map((row) => row.symbol),
-        ...state.positions.map((position) => position.symbol),
-        ...BENCHMARKS.map((benchmark) => benchmark.symbol),
-      ]),
-    ];
+    const symbols = trackedSymbols(universe.candidates, state);
     const registry = await readSymbolRegistry(pool, symbols);
     const barsBySymbol = await loadBars(pool, symbols, {
       upTo: nextSessionDate,

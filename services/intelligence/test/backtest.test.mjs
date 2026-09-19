@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildSessionFrames,
+  trackedSymbols,
   summarizeEquity,
   summarizeTrades,
 } from '../src/trading/backtest.mjs';
@@ -458,4 +459,21 @@ test('a scale-out with a runner still open is not counted as an outcome', () => 
   assert.equal(settled.scaledOut, 1);
   assert.equal(settled.openAfterScaleOut, 0);
   assert.ok(Math.abs(settled.totalR - ((2 * 4) / 9 + (1 * 5) / 9)) < 1e-9);
+});
+
+test('a pending order keeps its symbol quoted after it leaves the candidate list', () => {
+  const state = {
+    positions: [{ symbol: 'HELD' }],
+    pending: [{ symbol: 'ORDERED', side: 'buy' }],
+  };
+  const tracked = trackedSymbols([{ symbol: 'TODAY' }], state, [
+    { symbol: '^GSPC' },
+  ]);
+  assert.deepEqual(tracked, ['TODAY', 'HELD', 'ORDERED', '^GSPC']);
+  // Without its quote the order cannot fill, and the session that was supposed
+  // to fill it passes; the holding could not be valued or exited either.
+  const repeated = trackedSymbols([{ symbol: 'HELD' }], state, [
+    { symbol: '^GSPC' },
+  ]);
+  assert.deepEqual(repeated, ['HELD', 'ORDERED', '^GSPC']);
 });
