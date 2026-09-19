@@ -12,7 +12,7 @@
 
 - 로그인, CAPTCHA, 접근 차단 우회
 - robots 또는 이용약관을 무시한 수집
-- 필요 이상의 호출과 전문 무단 보관
+- 필요 이상의 호출과 기사 전문·이미지·쿠키·원본 응답의 무단 보관
 - 한 출처의 반복 주장을 여러 개의 독립 증거로 계산
 
 ## Source Registry 필수 항목
@@ -37,11 +37,20 @@
 
 날짜·가격·요금·참가 자격처럼 행동에 직접 영향을 주는 정보는 원문 링크와 기준 시각이 없으면 확정 사실로 표시하지 않는다.
 
-## 초기 후보군
+## 현재 Source Registry
 
-- 국내: OpenDART, KRX, 한국은행 ECOS, KOSIS, 정부·기관 보도자료
-- 해외: SEC EDGAR, FRED, World Bank, 주요 기관·기업의 공식 RSS
-- 행사: 한국전시산업진흥회, COEX, KINTEX, SETEC, 개별 주최사
-- 기술: 공식 제품 변경 기록, GitHub Release, 기업 기술 블로그 RSS
+| 영역 | 활성 출처 | 방식 | 기본 주기 |
+| --- | --- | --- | --- |
+| 기술 | AWS What's New, GitHub Changelog | 공식 RSS | 15분 |
+| 기술 | OpenAI News | 공식 RSS | 30분 |
+| 세계·비즈니스 | BBC World, BBC Business | 공식 RSS | 10분 |
+| 보안 | KISA 보안공지, KISA 취약점 | 공식 RSS | 15분 |
+| 보안 | CISA Known Exploited Vulnerabilities | 공식 JSON | 1시간 |
+| 현장 | COEX, SETEC 전시 일정 | 공식 HTML | 6시간 |
+| 시장·거시 | ECB 기준 환율, U.S. Treasury Fiscal Data | 공식 데이터 피드·API | 6시간 |
 
-정확한 첫 출처 목록은 실제 호출 방식과 약관을 검토한 뒤 확정한다.
+OpenDART 최근 공시는 `DART_API_KEY`가 있을 때 5분 주기로 활성화한다. KRX 지수 확정값은 `KRX_AUTH_KEY`와 승인받은 `KRX_ENDPOINT`가 모두 있을 때 활성화한다. 설정 전에도 두 출처는 Registry에 남아 `설정 필요` 상태와 이유를 표시한다. API 키가 포함될 수 있는 URL은 저장·응답 전에 가린다.
+
+수집기는 `ETag`와 `Last-Modified`를 사용해 불필요한 재다운로드를 줄이고, 제한된 재시도와 실패 횟수 기반 지연을 출처별로 적용한다. 각 결과는 해시 또는 출처별 식별자로 재실행 안전하게 갱신하며, 출처 하나의 실패가 다른 출처 수집을 중단시키지 않는다.
+
+현재 기사형 출처에서 보존하는 범위는 제목, 짧은 설명, 원문 URL, 게시·수집 시각과 최소 메타데이터다. 행사에는 제목, 장소, 기간, 원문 URL을, 지표에는 기준일, 값, 단위와 출처를 보존한다. 향후 KINTEX, KOSIS, 한국은행 ECOS, SEC EDGAR 등은 호출 방식과 이용 조건을 확인한 뒤 별도 Adapter로 추가한다.

@@ -1,6 +1,8 @@
 import { ObservatoryApp } from '@/components/observatory/observatory-app';
-import { createDashboardSnapshot } from '@/lib/observatory';
+import { loadDashboardSnapshot } from '@/lib/dashboard-server';
 
-export default function Home() {
-  return <ObservatoryApp initialData={createDashboardSnapshot()} />;
+export const dynamic = 'force-dynamic';
+
+export default async function Home() {
+  return <ObservatoryApp initialData={await loadDashboardSnapshot()} />;
 }

@@ -1,12 +1,13 @@
-import { createDashboardSnapshot } from '@/lib/observatory';
+import { loadDashboardSnapshot } from '@/lib/dashboard-server';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET() {
-  return Response.json(createDashboardSnapshot(), {
+  const snapshot = await loadDashboardSnapshot();
+  return Response.json(snapshot, {
     headers: {
       'cache-control': 'no-store',
-      'x-observatory-mode': 'representative',
+      'x-observatory-mode': snapshot.mode,
     },
   });
 }
