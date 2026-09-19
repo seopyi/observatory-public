@@ -1,10 +1,14 @@
 node_modules
+services/intelligence/node_modules
 .next
 .vinext
 .wrangler
 dist
 .git
 *.log
+work
+outputs
+.local
 tsconfig.tsbuildinfo
 .env
 .env.*

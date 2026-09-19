@@ -40,3 +40,8 @@ next-env.d.ts
 /.wrangler/
 /outputs/
 /work/
+
+# database dumps and backups (never commit; they are large and hold live state)
+*.dump
+*.sql.gz
+/backups/

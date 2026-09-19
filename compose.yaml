@@ -1,15 +1,131 @@
 services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: observatory
+      POSTGRES_USER: observatory
+      POSTGRES_PASSWORD: observatory-local-only
+      TZ: Asia/Seoul
+    volumes:
+      - observatory-data:/var/lib/postgresql/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U observatory -d observatory"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  intelligence-api:
+    build:
+      context: ./services/intelligence
+      dockerfile: Dockerfile
+    image: personal-world-observatory-intelligence:local
+    ports:
+      - "127.0.0.1:4010:4010"
+    environment:
+      NODE_ENV: production
+      TZ: Asia/Seoul
+      DATABASE_URL: postgresql://observatory:observatory-local-only@postgres:5432/observatory
+      # Inside the container the API must accept the other containers; Docker
+      # still publishes the port on 127.0.0.1 only. Outside Compose the default
+      # stays loopback.
+      INTELLIGENCE_HOST: 0.0.0.0
+      INTELLIGENCE_ALLOWED_ORIGIN: http://localhost:3000
+      INTELLIGENCE_USER_AGENT: ${INTELLIGENCE_USER_AGENT:-PersonalWorldObservatory/0.1 (+private-local-use)}
+      DART_API_KEY: ${DART_API_KEY:-}
+      KRX_AUTH_KEY: ${KRX_AUTH_KEY:-}
+      KRX_ENDPOINT: ${KRX_ENDPOINT:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  intelligence-worker:
+    image: personal-world-observatory-intelligence:local
+    build:
+      context: ./services/intelligence
+      dockerfile: Dockerfile
+    command: ["node", "worker.mjs"]
+    environment:
+      NODE_ENV: production
+      TZ: Asia/Seoul
+      DATABASE_URL: postgresql://observatory:observatory-local-only@postgres:5432/observatory
+      INTELLIGENCE_USER_AGENT: ${INTELLIGENCE_USER_AGENT:-PersonalWorldObservatory/0.1 (+private-local-use)}
+      DART_API_KEY: ${DART_API_KEY:-}
+      KRX_AUTH_KEY: ${KRX_AUTH_KEY:-}
+      KRX_ENDPOINT: ${KRX_ENDPOINT:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      disable: true
+
+  # One-off deep history backfill. Not started by `up`: it shares the provider
+  # quota with the collector, so it is run deliberately and can be stopped at
+  # any time without losing progress.
+  #   docker compose run --rm backfill --enqueue
+  #   docker compose run --rm backfill --spacing 3000
+  #   docker compose run --rm backfill --status
+  backfill:
+    profiles: ["backfill"]
+    image: personal-world-observatory-intelligence:local
+    build:
+      context: ./services/intelligence
+      dockerfile: Dockerfile
+    entrypoint: ["node", "backfill.mjs"]
+    environment:
+      NODE_ENV: production
+      TZ: Asia/Seoul
+      DATABASE_URL: postgresql://observatory:observatory-local-only@postgres:5432/observatory
+      INTELLIGENCE_USER_AGENT: ${INTELLIGENCE_USER_AGENT:-PersonalWorldObservatory/0.1 (+private-local-use)}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  # Replay stored history through the live engine. Database only, no network.
+  #   docker compose run --rm backtest --from 2024-01-01 --to 2024-12-31
+  backtest:
+    profiles: ["backtest"]
+    image: personal-world-observatory-intelligence:local
+    build:
+      context: ./services/intelligence
+      dockerfile: Dockerfile
+    entrypoint: ["node", "backtest.mjs"]
+    environment:
+      NODE_ENV: production
+      TZ: Asia/Seoul
+      DATABASE_URL: postgresql://observatory:observatory-local-only@postgres:5432/observatory
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
   observatory:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        INTELLIGENCE_API_URL: http://intelligence-api:4010
     image: personal-world-observatory:local
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     environment:
       NODE_ENV: production
       TZ: Asia/Seoul
+      INTELLIGENCE_API_URL: http://intelligence-api:4010
+    depends_on:
+      intelligence-api:
+        condition: service_healthy
     restart: unless-stopped
+    # The runtime is a dev server pressed into long-running duty and its heap
+    # grows over hours. Cap it well under V8's own 1.4 GB abort so the kernel
+    # stops the container and the restart policy brings it back, instead of
+    # leaving a process that answers the port but serves nothing.
+    mem_limit: 1g
+    init: true
     healthcheck:
       test:
         [
@@ -22,3 +138,6 @@ services:
       timeout: 5s
       retries: 5
       start_period: 20s
+
+volumes:
+  observatory-data:
