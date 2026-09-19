@@ -1,0 +1,23 @@
+{
+  "name": "@observatory/intelligence",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Metadata-only collector and snapshot API for the Personal World Observatory",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "server": "node server.mjs",
+    "worker": "node worker.mjs",
+    "worker:once": "node worker.mjs --once",
+    "test": "node --test --test-reporter=spec",
+    "backfill": "node backfill.mjs",
+    "backtest": "node backtest.mjs"
+  },
+  "dependencies": {
+    "cheerio": "^1.1.2",
+    "fast-xml-parser": "^5.2.5",
+    "pg": "^8.16.3"
+  }
+}
