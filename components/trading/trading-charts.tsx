@@ -1,0 +1,297 @@
+'use client';
+import { useState } from 'react';
+import {
+  CartesianGrid,
+  Line,
+  LineChart,
+  ReferenceLine,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import type { TradingSnapshot } from '@/lib/trading';
+const clock = (n: number) =>
+  new Date(n).toLocaleTimeString('ko-KR', {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+const date = (n: number) =>
+  new Date(n).toLocaleDateString('ko-KR', { month: 'numeric', day: 'numeric' });
+export function TradingCharts({ data }: { data: TradingSnapshot | null }) {
+  const [selected, setSelected] = useState(''),
+    [range, setRange] = useState('observed'),
+    [currency, setCurrency] = useState<'KRW' | 'USD'>('USD');
+  const instrument =
+    data?.instruments?.find((r) => r.symbol === selected) ??
+    data?.instruments?.find((r) => r.state === 'ready') ??
+    data?.instruments?.[0];
+  const live = instrument
+    ? (data?.priceHistory?.[instrument.symbol] ?? [])
+    : [];
+  const points = (
+    range === 'observed'
+      ? live.map((r) => ({ at: Date.parse(r.at), price: r.price }))
+      : (instrument?.bars?.map((r) => ({
+          at: Date.parse(r.at),
+          price: r.close,
+        })) ?? [])
+  ).filter((r) => Number.isFinite(r.at) && r.price > 0);
+  const account = data?.accounts.find((r) => r.currency === currency);
+  const returnPct =
+    account && account.initialCash > 0
+      ? (account.pnl / account.initialCash) * 100
+      : null;
+  const equity = (data?.equityHistory ?? []).map((r) => ({
+    at: Date.parse(r.at),
+    pnl: r[currency] - (account?.initialCash ?? 0),
+  }));
+  const orders =
+    data?.orders.filter((o) => o.symbol === instrument?.symbol) ?? [];
+  const position = data?.positions.find((p) => p.symbol === instrument?.symbol);
+  return (
+    <section className="trading-panel trading-market-panel">
+      <div className="trading-panel-heading">
+        <div>
+          <h2>시세와 모의계좌 흐름</h2>
+          <p>
+            새로 수신한 관측값만 추가합니다. 장 마감·시세 지연 시 선이 멈추며,
+            값을 만들어 움직이지 않습니다.
+          </p>
+        </div>
+        <span>약 60초마다 갱신</span>
+      </div>
+      <div className="trading-charts-grid">
+        <div className="trading-chart-block">
+          <div className="trading-chart-controls">
+            <select
+              aria-label="차트 종목"
+              value={instrument?.symbol ?? ''}
+              onChange={(e) => setSelected(e.target.value)}
+            >
+              {data?.instruments?.map((r) => (
+                <option key={r.symbol} value={r.symbol}>
+                  {r.name} · {r.symbol}
+                </option>
+              ))}
+            </select>
+            <div className="trading-chart-tabs">
+              <button
+                aria-pressed={range === 'observed'}
+                onClick={() => setRange('observed')}
+              >
+                수신 시세
+              </button>
+              <button
+                aria-pressed={range === 'daily'}
+                onClick={() => setRange('daily')}
+              >
+                확정 일봉
+              </button>
+            </div>
+          </div>
+          <div className="trading-chart-caption">
+            <strong>
+              {instrument?.name ?? '종목 수신 대기'}{' '}
+              {instrument?.price?.toLocaleString('ko-KR', {
+                maximumFractionDigits: 2,
+              }) ?? '—'}{' '}
+              {instrument?.currency}
+            </strong>
+            <span>
+              {range === 'daily'
+                ? '확정 일별 종가'
+                : `${points.length}개 관측점 · ${instrument?.state === 'closed' ? '장 종료' : instrument?.state === 'ready' ? '시세 수신' : '새 시세 확인 필요'}`}
+            </span>
+          </div>
+          <div className="trading-chart-canvas">
+            {points.length ? (
+              <LineChart
+                responsive
+                width="100%"
+                height="100%"
+                data={points}
+                margin={{ top: 12, right: 18, left: 2, bottom: 12 }}
+              >
+                <CartesianGrid stroke="var(--border)" vertical={false} />
+                <XAxis
+                  dataKey="at"
+                  type="number"
+                  domain={['dataMin', 'dataMax']}
+                  tickFormatter={range === 'daily' ? date : clock}
+                  minTickGap={45}
+                  stroke="var(--muted-foreground)"
+                  tick={{ fontSize: 12 }}
+                />
+                <YAxis
+                  domain={['auto', 'auto']}
+                  tickFormatter={(n) =>
+                    n.toLocaleString('en-US', { maximumFractionDigits: 1 })
+                  }
+                  width={65}
+                  stroke="var(--muted-foreground)"
+                  tick={{ fontSize: 12 }}
+                />
+                <Tooltip
+                  contentStyle={{
+                    background: 'var(--card)',
+                    border: '1px solid var(--border)',
+                    color: 'var(--foreground)',
+                  }}
+                  labelFormatter={(v) =>
+                    new Date(Number(v)).toLocaleString('ko-KR')
+                  }
+                  formatter={(v) => [
+                    Number(v).toLocaleString('ko-KR', {
+                      maximumFractionDigits: 2,
+                    }),
+                    '가격',
+                  ]}
+                />
+                <Line
+                  type="linear"
+                  dataKey="price"
+                  stroke="var(--primary)"
+                  strokeWidth={2}
+                  dot={points.length < 2}
+                  isAnimationActive={false}
+                />
+                {range === 'observed' &&
+                  orders
+                    .filter(
+                      (o) =>
+                        Date.parse(o.filledAt) >= points[0].at &&
+                        Date.parse(o.filledAt) <= points.at(-1)!.at,
+                    )
+                    .map((o) => (
+                      <ReferenceLine
+                        key={o.id}
+                        x={Date.parse(o.filledAt)}
+                        stroke={o.side === 'buy' ? '#73d8b2' : '#f58c8c'}
+                        label={{
+                          value: o.side === 'buy' ? '매수' : '매도',
+                          fill: 'var(--foreground)',
+                          fontSize: 12,
+                        }}
+                      />
+                    ))}
+                {position?.risk && (
+                  <ReferenceLine
+                    y={position.risk.stopPrice}
+                    stroke="#f58c8c"
+                    strokeDasharray="4 4"
+                    label={{ value: '손절선', fill: '#f58c8c', fontSize: 12 }}
+                  />
+                )}
+              </LineChart>
+            ) : (
+              <div className="trading-empty compact">
+                시세를 수집하면 첫 관측점이 표시됩니다.
+              </div>
+            )}
+          </div>
+          <p className="trading-muted">
+            {points.length === 1 && range === 'observed'
+              ? '첫 가격을 받았습니다. 다음 새 시세부터 선이 이어집니다. '
+              : ''}
+            기준{' '}
+            {instrument?.at
+              ? new Date(instrument.at).toLocaleString('ko-KR')
+              : '미수신'}{' '}
+            · 출처 Yahoo Finance · 매수·매도 표시와 손절선은 주 모의계좌 기준
+          </p>
+        </div>
+        <div className="trading-chart-block">
+          <div className="trading-chart-controls">
+            <strong>주 모의계좌 순손익</strong>
+            <div className="trading-chart-tabs">
+              <button
+                aria-pressed={currency === 'USD'}
+                onClick={() => setCurrency('USD')}
+              >
+                USD
+              </button>
+              <button
+                aria-pressed={currency === 'KRW'}
+                onClick={() => setCurrency('KRW')}
+              >
+                KRW
+              </button>
+            </div>
+          </div>
+          <div className="trading-chart-caption">
+            <strong>
+              {returnPct !== null
+                ? `${returnPct > 0 ? '+' : ''}${returnPct.toFixed(2)}% · `
+                : ''}
+              {account
+                ? new Intl.NumberFormat('ko-KR', {
+                    style: 'currency',
+                    currency,
+                  }).format(account.pnl)
+                : '—'}
+            </strong>
+            <span>평가손익 포함 · 비교계좌 제외</span>
+          </div>
+          <div className="trading-chart-canvas">
+            <LineChart
+              responsive
+              width="100%"
+              height="100%"
+              data={equity}
+              margin={{ top: 12, right: 18, left: 2, bottom: 12 }}
+            >
+              <CartesianGrid stroke="var(--border)" vertical={false} />
+              <XAxis
+                dataKey="at"
+                type="number"
+                domain={['dataMin', 'dataMax']}
+                tickFormatter={clock}
+                minTickGap={45}
+                stroke="var(--muted-foreground)"
+                tick={{ fontSize: 12 }}
+              />
+              <YAxis
+                domain={([min, max]) =>
+                  min === max ? [min - 1, max + 1] : [min, max]
+                }
+                width={65}
+                stroke="var(--muted-foreground)"
+                tick={{ fontSize: 12 }}
+              />
+              <Tooltip
+                contentStyle={{
+                  background: 'var(--card)',
+                  border: '1px solid var(--border)',
+                  color: 'var(--foreground)',
+                }}
+                labelFormatter={(v) =>
+                  new Date(Number(v)).toLocaleString('ko-KR')
+                }
+                formatter={(v) => [
+                  Number(v).toFixed(currency === 'KRW' ? 0 : 2),
+                  `${currency} 순손익`,
+                ]}
+              />
+              <ReferenceLine
+                y={0}
+                stroke="var(--muted-foreground)"
+                strokeDasharray="3 3"
+              />
+              <Line
+                dataKey="pnl"
+                type="linear"
+                stroke={(account?.pnl ?? 0) < 0 ? '#f58c8c' : '#73d8b2'}
+                strokeWidth={2}
+                dot={false}
+                isAnimationActive={false}
+              />
+            </LineChart>
+          </div>
+          <p className="trading-muted">
+            체결이 없으면 0선이 유지됩니다. 수수료 가정 포함 · 세금·배당 미포함.
+          </p>
+        </div>
+      </div>
+    </section>
+  );
+}
