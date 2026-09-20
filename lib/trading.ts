@@ -133,6 +133,14 @@ export type TradingSnapshot = {
   orderCount: number;
   updatedAt: string;
   lastTickAt: string | null;
+  /** Uptime over the stretch the ledger has been recording its own gaps. */
+  uptime?: {
+    since: string;
+    elapsedMinutes: number;
+    downtimeMinutes: number;
+    outageCount: number;
+    uptimePct: number;
+  } | null;
   /** Windows where no quote reached the ledger, newest first. */
   outages?: Array<{
     id: string;

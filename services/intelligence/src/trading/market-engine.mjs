@@ -945,6 +945,8 @@ function recordOutage(state, previousCheckedAt, now) {
     pendingOrders: pendingOrderCount(state),
   };
   state.outages = [outage, ...(state.outages ?? [])].slice(0, 50);
+  // The list is capped, so the running total carries the windows that fall off it.
+  state.outageTotalMinutes = (state.outageTotalMinutes ?? 0) + minutes;
   addJournal(
     state,
     `시세 갱신이 ${outageDuration(minutes)} 동안 끊겼습니다. 중단 구간의 시세와 ` +
@@ -1394,8 +1396,14 @@ export function updateMarketState(previous, frame, now = Date.now()) {
   }
   // A replay steps the clock by whole sessions on purpose; only the live
   // ledger has a wall clock whose silence means something stopped.
-  if (!state.comparison && !state.retainFullLedger)
+  if (!state.comparison && !state.retainFullLedger) {
+    // Uptime is only claimed for the stretch the ledger actually watched. The
+    // last round before this one is the honest start: everything from there on
+    // is either a recorded window or a minute the engine was awake for.
+    state.outageWatchSince ??=
+      previous.marketData?.checkedAt ?? new Date(now).toISOString();
     recordOutage(state, previous.marketData?.checkedAt, now);
+  }
   state.marketData = {
     ...state.marketData,
     checkedAt: new Date(now).toISOString(),

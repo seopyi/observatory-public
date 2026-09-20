@@ -367,6 +367,11 @@ test('a silent quote feed is written into the ledger as an outage, and a normal 
   );
   assert.equal(later.outages.length, 2);
   assert.equal(later.outages[1].from, outage.from);
+
+  // The list is capped but the total is not, so uptime stays right once old
+  // windows fall off the end.
+  assert.equal(later.outageTotalMinutes, 1085 * 2);
+  assert.equal(later.outageWatchSince, iso(at));
 });
 
 test('a replay stepping whole sessions never records its own clock jumps as outages', () => {

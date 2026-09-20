@@ -711,6 +711,15 @@ export function TradingDashboard() {
           {outageLength(data.outages[0].minutes)}) 동안 시세가 들어오지
           않았습니다. 그 구간의 신호와 청산은 소급 체결하지 않으므로, 이 계좌의
           성과는 중단 구간과 분리해서 읽어야 합니다.
+          {data.uptime && (
+            <>
+              {' '}
+              {datedTime(data.uptime.since)}부터 가동률{' '}
+              {data.uptime.uptimePct.toFixed(2)}% · 중단{' '}
+              {data.uptime.outageCount}회{' '}
+              {outageLength(data.uptime.downtimeMinutes)}.
+            </>
+          )}
         </div>
       )}
       {error && (

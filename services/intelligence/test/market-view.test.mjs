@@ -406,4 +406,22 @@ test('the dashboard view carries the newest outage windows and caps the list', (
 
   const quiet = buildMarketTradingView(sampleState(), 0, [], checkedAt);
   assert.deepEqual(quiet.outages, []);
+  assert.equal(quiet.uptime, null);
+});
+
+test('uptime is claimed only for the stretch the ledger watched, and never past it', () => {
+  const state = sampleState();
+  state.marketData.checkedAt = new Date(now).toISOString();
+  state.outageWatchSince = new Date(now - 10 * 24 * 60 * 60_000).toISOString();
+  state.outageTotalMinutes = 1085;
+  const view = buildMarketTradingView(state, 0, [], checkedAt);
+  assert.equal(view.uptime.elapsedMinutes, 14_400);
+  assert.equal(view.uptime.downtimeMinutes, 1085);
+  assert.equal(view.uptime.uptimePct.toFixed(2), '92.47');
+
+  // A total that outruns the watched window would read as negative uptime.
+  state.outageTotalMinutes = 99_999;
+  const clamped = buildMarketTradingView(state, 0, [], checkedAt);
+  assert.equal(clamped.uptime.downtimeMinutes, 14_400);
+  assert.equal(clamped.uptime.uptimePct, 0);
 });

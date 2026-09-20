@@ -190,6 +190,26 @@ function comparisonPolicy(child) {
   );
 }
 
+/**
+ * Uptime for the stretch the ledger has actually been watching, so a month of
+ * forward results can be read beside the share of that month the engine was
+ * awake for. Anything before the ledger started recording its own gaps is
+ * outside the window and is not claimed here.
+ */
+function outageSummary(state, now) {
+  const since = Date.parse(state.outageWatchSince ?? '');
+  if (!Number.isFinite(since)) return null;
+  const elapsed = Math.max(0, Math.round((now - since) / 60_000));
+  const downtime = Math.min(state.outageTotalMinutes ?? 0, elapsed);
+  return {
+    since: new Date(since).toISOString(),
+    elapsedMinutes: elapsed,
+    downtimeMinutes: downtime,
+    outageCount: (state.outages ?? []).length,
+    uptimePct: elapsed > 0 ? ((elapsed - downtime) / elapsed) * 100 : 100,
+  };
+}
+
 /** Build the read-only dashboard DTO without rewriting the persisted ledger. */
 export function buildMarketTradingView(
   state,
@@ -244,6 +264,10 @@ export function buildMarketTradingView(
     // The windows where no quote reached the ledger. The screen shows the
     // newest one so a reader never mistakes a stopped stack for a quiet market.
     outages: (state.outages ?? []).slice(0, 10),
+    uptime: outageSummary(
+      state,
+      Date.parse(state.marketData?.checkedAt ?? '') || Date.now(),
+    ),
     config: state.config,
     marketData: state.marketData,
     universe: state.universe,
