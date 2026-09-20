@@ -388,3 +388,22 @@ test('new or unavailable market feeds and legacy comparison metadata still produ
   assert.equal(view.strategyComparisons[1].lastDecision, '판단 대기');
   assert.equal(view.strategyComparisons[1].policy, null);
 });
+
+test('the dashboard view carries the newest outage windows and caps the list', () => {
+  const state = sampleState();
+  state.outages = Array.from({ length: 14 }, (_, i) => ({
+    id: `outage-${i}`,
+    from: new Date(now - (i + 1) * 3_600_000).toISOString(),
+    to: new Date(now - i * 3_600_000).toISOString(),
+    minutes: 60,
+    positionsHeld: 2,
+    pendingOrders: 1,
+  }));
+  const view = buildMarketTradingView(state, 0, [], checkedAt);
+  assert.equal(view.outages.length, 10);
+  assert.equal(view.outages[0].id, 'outage-0');
+  assert.equal(view.outages[0].minutes, 60);
+
+  const quiet = buildMarketTradingView(sampleState(), 0, [], checkedAt);
+  assert.deepEqual(quiet.outages, []);
+});

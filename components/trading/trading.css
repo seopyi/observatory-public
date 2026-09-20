@@ -370,6 +370,15 @@
   color: #a0e5cb;
   background: #183c32;
 }
+.trading-warning {
+  display: block;
+  padding: 14px 18px;
+  margin: 14px 0;
+  border-radius: 8px;
+  font-size: 14px;
+  color: #f1cf8a;
+  background: #3b3120;
+}
 .trading-results-toggle {
   margin: 10px 22px 0;
   border: 1px dashed var(--border);

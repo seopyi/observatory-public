@@ -245,6 +245,11 @@ const configFields: Array<{
   },
 ];
 
+const outageLength = (minutes: number) => {
+  const hours = Math.floor(minutes / 60);
+  return hours ? `${hours}시간 ${minutes % 60}분` : `${minutes}분`;
+};
+
 const datedTime = (at?: string | null) =>
   at
     ? new Date(at).toLocaleString('ko-KR', {
@@ -697,6 +702,15 @@ export function TradingDashboard() {
         <div className="trading-error" role="alert">
           시세 수집이 지연되거나 공급자에 연결할 수 없습니다. 새로운 유효 시세가
           들어오기 전까지 체결하지 않습니다.
+        </div>
+      )}
+      {data?.outages?.[0] && (
+        <div className="trading-warning" role="status">
+          최근 중단: {datedTime(data.outages[0].from)} ~{' '}
+          {datedTime(data.outages[0].to)} (
+          {outageLength(data.outages[0].minutes)}) 동안 시세가 들어오지
+          않았습니다. 그 구간의 신호와 청산은 소급 체결하지 않으므로, 이 계좌의
+          성과는 중단 구간과 분리해서 읽어야 합니다.
         </div>
       )}
       {error && (

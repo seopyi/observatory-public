@@ -241,6 +241,9 @@ export function buildMarketTradingView(
     orderCount: state.orderCount,
     updatedAt: state.updatedAt,
     lastTickAt: state.lastTickAt,
+    // The windows where no quote reached the ledger. The screen shows the
+    // newest one so a reader never mistakes a stopped stack for a quiet market.
+    outages: (state.outages ?? []).slice(0, 10),
     config: state.config,
     marketData: state.marketData,
     universe: state.universe,

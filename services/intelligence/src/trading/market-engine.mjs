@@ -892,6 +892,67 @@ function queueOrder(
   );
 }
 
+/**
+ * How long the quote feed may stay silent before the gap counts as an outage.
+ * A live round arrives about every minute, so ten minutes is far past a slow
+ * provider round and far short of any real stoppage seen so far.
+ */
+const OUTAGE_THRESHOLD_MS = 600_000;
+
+function openPositionCount(state) {
+  return (
+    state.positions.length +
+    Object.values(state.comparisons ?? {}).reduce(
+      (sum, child) => sum + child.positions.length,
+      0,
+    )
+  );
+}
+
+function pendingOrderCount(state) {
+  return (
+    state.pending.length +
+    Object.values(state.comparisons ?? {}).reduce(
+      (sum, child) => sum + child.pending.length,
+      0,
+    )
+  );
+}
+
+function outageDuration(minutes) {
+  const hours = Math.floor(minutes / 60);
+  return hours ? `${hours}시간 ${minutes % 60}분` : `${minutes}분`;
+}
+
+/**
+ * The host daemon has stopped four times in five days, and every gap so far was
+ * noticed and written into the run log by hand afterwards. A forward test read a
+ * month from now cannot depend on that: the ledger records its own silent
+ * windows, so the stretch where no quote arrived is visible beside the result.
+ * Nothing is filled for the missing window - a resumed round still needs a fresh
+ * quote of its own - so this is a record, not a recovery.
+ */
+function recordOutage(state, previousCheckedAt, now) {
+  const last = Date.parse(previousCheckedAt ?? '');
+  if (!Number.isFinite(last) || now - last < OUTAGE_THRESHOLD_MS) return;
+  const minutes = Math.round((now - last) / 60_000);
+  const outage = {
+    id: `outage-${state.tick}`,
+    from: new Date(last).toISOString(),
+    to: new Date(now).toISOString(),
+    minutes,
+    positionsHeld: openPositionCount(state),
+    pendingOrders: pendingOrderCount(state),
+  };
+  state.outages = [outage, ...(state.outages ?? [])].slice(0, 50);
+  addJournal(
+    state,
+    `시세 갱신이 ${outageDuration(minutes)} 동안 끊겼습니다. 중단 구간의 시세와 ` +
+      `신호는 소급 체결하지 않으며, 이 구간은 연속 운용 성과에서 분리해서 읽어야 합니다.`,
+    now,
+  );
+}
+
 export function updateMarketState(previous, frame, now = Date.now()) {
   const state = structuredClone(previous);
   if (state.mode !== 'market-paper')
@@ -1331,6 +1392,10 @@ export function updateMarketState(previous, frame, now = Date.now()) {
     }
     state.lastTickAt = new Date(now).toISOString();
   }
+  // A replay steps the clock by whole sessions on purpose; only the live
+  // ledger has a wall clock whose silence means something stopped.
+  if (!state.comparison && !state.retainFullLedger)
+    recordOutage(state, previous.marketData?.checkedAt, now);
   state.marketData = {
     ...state.marketData,
     checkedAt: new Date(now).toISOString(),

@@ -133,6 +133,15 @@ export type TradingSnapshot = {
   orderCount: number;
   updatedAt: string;
   lastTickAt: string | null;
+  /** Windows where no quote reached the ledger, newest first. */
+  outages?: Array<{
+    id: string;
+    from: string;
+    to: string;
+    minutes: number;
+    positionsHeld: number;
+    pendingOrders: number;
+  }>;
   config: TradingConfig;
   accounts: Array<{
     currency: 'KRW' | 'USD';

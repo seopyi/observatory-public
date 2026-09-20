@@ -336,3 +336,44 @@ test('provider parser excludes uncompleted current-day bars and retains market t
   assert.equal(parseMarketData(daily, future, asset, at).state, 'stale');
   assert.equal(assessInstrument(result, MARKET_CONFIG).checks.length, 5);
 });
+
+test('a silent quote feed is written into the ledger as an outage, and a normal round is not', () => {
+  const first = updateMarketState(start(), frame(at), at);
+  const steady = updateMarketState(first, frame(at + 60_000), at + 60_000);
+  assert.equal(steady.outages, undefined);
+
+  const gap = 18 * 60 * 60_000 + 5 * 60_000;
+  const resumed = updateMarketState(
+    steady,
+    frame(at + 60_000 + gap),
+    at + 60_000 + gap,
+  );
+  assert.equal(resumed.outages.length, 1);
+  const [outage] = resumed.outages;
+  assert.equal(outage.from, iso(at + 60_000));
+  assert.equal(outage.to, iso(at + 60_000 + gap));
+  assert.equal(outage.minutes, 1085);
+  assert.equal(outage.positionsHeld, steady.positions.length);
+  assert.equal(outage.pendingOrders, steady.pending.length);
+  assert.match(resumed.journal[0].message, /18시간 5분/);
+  assert.match(resumed.journal[0].message, /소급 체결하지 않으며/);
+
+  // The window is a record, not a recovery: the resumed round fills only on a
+  // quote of its own, and an older outage stays in the ledger beneath the new one.
+  const later = updateMarketState(
+    resumed,
+    frame(at + 60_000 + 2 * gap),
+    at + 60_000 + 2 * gap,
+  );
+  assert.equal(later.outages.length, 2);
+  assert.equal(later.outages[1].from, outage.from);
+});
+
+test('a replay stepping whole sessions never records its own clock jumps as outages', () => {
+  const replay = { ...start(), retainFullLedger: true };
+  const first = updateMarketState(replay, frame(at), at);
+  const day = 24 * 60 * 60_000;
+  const next = updateMarketState(first, frame(at + day), at + day);
+  assert.equal(next.outages, undefined);
+  assert.ok(!next.journal.some((item) => item.message.includes('끊겼습니다')));
+});
