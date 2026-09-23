@@ -13,9 +13,11 @@
     "worker:once": "node worker.mjs --once",
     "test": "node --test --test-reporter=spec",
     "backfill": "node backfill.mjs",
-    "backtest": "node backtest.mjs"
+    "backtest": "node backtest.mjs",
+    "disclosure-eval": "node disclosure-eval.mjs"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^0.70.0",
     "cheerio": "^1.1.2",
     "fast-xml-parser": "^5.2.5",
     "pg": "^8.16.3"
