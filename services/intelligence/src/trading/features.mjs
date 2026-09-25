@@ -45,6 +45,10 @@ export function marketFeatures(bars, price) {
     validOhlc && bars.length >= count
       ? Math.max(...adjusted.slice(-count).map((bar) => bar.high))
       : null;
+  const low = (count) =>
+    validOhlc && bars.length >= count
+      ? Math.min(...adjusted.slice(-count).map((bar) => bar.low))
+      : null;
   const sigma = deviation(closes.slice(-20));
   return {
     asOf: bars.at(-1).date,
@@ -76,6 +80,40 @@ export function marketFeatures(bars, price) {
         ),
     ),
     extensionAtr: atr14 ? (price - sma20) / atr14 : null,
+    // Twelve months of return with the most recent month cut out. The gap is
+    // the point of the measure, not an oversight: the last month runs the other
+    // way, so leaving it in mixes a reversal into a momentum signal. Standard
+    // since Jegadeesh & Titman (1993); the engine has only ever had 20- and
+    // 60-day returns, which are neither one horizon nor the other.
+    momentum12m1:
+      closes.length >= 252
+        ? (closes.at(-22) / closes.at(-252) - 1) * 100
+        : null,
+    // Where the price sits inside its own yearly range. Already computed as
+    // distanceHigh252Pct for display; this is the same quantity as a 0-1
+    // position so it can be ranked directly (George & Hwang 2004).
+    high252Position:
+      closes.length >= 252 && high(252) > 0 && high(252) > low(252)
+        ? (price - low(252)) / (high(252) - low(252))
+        : null,
+    low252: closes.length >= 252 ? low(252) : null,
+    // One month of return, for the short-horizon reversal that runs against
+    // momentum (Jegadeesh 1990, Lehmann 1990).
+    reversal1m: (latest.close / closes.at(-22) - 1) * 100,
+    // Sixty sessions of realised volatility, annualised. realizedVol20 already
+    // exists on a twenty-session window; the low-volatility literature works at
+    // a longer one (Haugen & Baker 1991).
+    realizedVol60:
+      closes.length >= 61
+        ? deviation(
+            closes
+              .slice(-61)
+              .slice(1)
+              .map((v, i) => Math.log(v / closes.slice(-61)[i])),
+          ) *
+          Math.sqrt(252) *
+          100
+        : null,
   };
 }
 
