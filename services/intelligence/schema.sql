@@ -218,3 +218,48 @@ ALTER TABLE market_history_backfill ADD COLUMN IF NOT EXISTS benchmark TEXT;
 ALTER TABLE market_listing_status ADD COLUMN IF NOT EXISTS sector TEXT;
 
 COMMIT;
+
+-- Exchange-published daily prices for every stock listed on the day, including
+-- the ones that later left the market. The provider behind market_daily_bars
+-- deletes a delisted ticker outright, so a replay reading only that table never
+-- sees the companies that failed and reads better than the market did.
+--
+-- Kept in its own table rather than merged into market_daily_bars because the
+-- prices are NOT adjusted: the exchange reports what actually traded, so a
+-- pre-split close is the pre-split number. Mixing the two silently breaks every
+-- moving average that spans a split.
+CREATE TABLE IF NOT EXISTS krx_daily_bars (
+  symbol TEXT NOT NULL,
+  session_date DATE NOT NULL,
+  issue_code TEXT NOT NULL,
+  market TEXT NOT NULL,
+  name TEXT NOT NULL,
+  board TEXT,
+  kind TEXT NOT NULL,
+  open DOUBLE PRECISION,
+  high DOUBLE PRECISION,
+  low DOUBLE PRECISION,
+  close DOUBLE PRECISION NOT NULL,
+  volume DOUBLE PRECISION,
+  trading_value DOUBLE PRECISION,
+  market_cap DOUBLE PRECISION,
+  listed_shares DOUBLE PRECISION,
+  fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (symbol, session_date)
+);
+CREATE INDEX IF NOT EXISTS krx_daily_bars_by_date
+  ON krx_daily_bars (session_date, kind);
+
+-- One row per requested session so an interrupted pull resumes, and so an empty
+-- response can be told apart from a day that was never asked for. A holiday is
+-- a real answer with zero rows, not a gap.
+CREATE TABLE IF NOT EXISTS krx_daily_progress (
+  session_date DATE NOT NULL,
+  market TEXT NOT NULL,
+  state TEXT NOT NULL,
+  row_count INTEGER NOT NULL DEFAULT 0,
+  detail TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (session_date, market)
+);
