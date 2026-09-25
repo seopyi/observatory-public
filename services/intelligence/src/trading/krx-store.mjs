@@ -1,6 +1,7 @@
 import { withTransaction } from '../db.mjs';
 import { chunkForBind } from './history-store.mjs';
 import { MARKETS, sessionDatesBetween } from './krx-daily.mjs';
+import { adjustSeries } from './krx-adjust.mjs';
 
 /**
  * Writing a session and marking it done happen in one transaction, so a run
@@ -155,4 +156,72 @@ export async function runKrxBackfill(
     await wait(spacingMs);
   }
   return totals;
+}
+
+/**
+ * Compute the restated series for one symbol over its whole history and store
+ * it. Done once per symbol rather than per replay window: the chain is only
+ * continuous end to end, and a window-local scale would silently re-denominate a
+ * position between the session it opened and the session it closed.
+ */
+export async function adjustSymbol(pool, symbol) {
+  return withTransaction(pool, async (client) => {
+    const bars = (
+      await client.query(
+        `SELECT session_date::text AS "sessionDate", open, high, low, close,
+                prev_change AS "prevChange", change_pct AS "changePct", volume
+         FROM krx_daily_bars WHERE symbol = $1 ORDER BY session_date`,
+        [symbol],
+      )
+    ).rows;
+    if (!bars.length) return 0;
+    const { bars: adjusted } = adjustSeries(bars);
+    for (const chunk of chunkForBind(adjusted, 7)) {
+      const values = [];
+      const params = [];
+      chunk.forEach((bar, i) => {
+        const at = i * 7;
+        values.push(
+          `($${at + 1},$${at + 2}::date,$${at + 3},$${at + 4},$${at + 5},$${at + 6},$${at + 7})`,
+        );
+        params.push(
+          symbol,
+          bar.sessionDate,
+          bar.adjustedOpen,
+          bar.adjustedHigh,
+          bar.adjustedLow,
+          bar.adjustedClose,
+          bar.adjustedVolume,
+        );
+      });
+      await client.query(
+        `UPDATE krx_daily_bars AS k SET
+           adjusted_open = v.o, adjusted_high = v.h, adjusted_low = v.l,
+           adjusted_close = v.c, adjusted_volume = v.vol, adjusted_at = NOW()
+         FROM (VALUES ${values.join(',')}) AS v(sym, dt, o, h, l, c, vol)
+         WHERE k.symbol = v.sym AND k.session_date = v.dt`,
+        params,
+      );
+    }
+    return adjusted.length;
+  });
+}
+
+/** Symbols whose stored adjustment is missing or older than their newest bar. */
+export async function symbolsNeedingAdjustment(pool) {
+  return (
+    await withTransaction(
+      pool,
+      async (client) =>
+        (
+          await client.query(
+            `SELECT symbol FROM krx_daily_bars
+             GROUP BY symbol
+             HAVING COUNT(*) FILTER (WHERE adjusted_close IS NULL) > 0
+                 OR MAX(session_date) > MAX(adjusted_at)::date
+             ORDER BY symbol`,
+          )
+        ).rows,
+    )
+  ).map((row) => row.symbol);
 }

@@ -5,6 +5,8 @@ import {
   trackedSymbols,
   summarizeEquity,
   summarizeTrades,
+  loadBars,
+  BAR_SOURCES,
 } from '../src/trading/backtest.mjs';
 
 const dates = Array.from({ length: 80 }, (_, i) => {
@@ -476,4 +478,61 @@ test('a pending order keeps its symbol quoted after it leaves the candidate list
     { symbol: '^GSPC' },
   ]);
   assert.deepEqual(repeated, ['HELD', 'ORDERED', '^GSPC']);
+});
+
+test('the replay can read the exchange board instead of the provider series', async () => {
+  const calls = [];
+  const pool = {
+    query: async (text, params) => {
+      calls.push({ text, params });
+      return {
+        rows: [
+          {
+            symbol: '005930.KS',
+            date: '2022-01-03',
+            open: 78_800,
+            high: 79_000,
+            low: 78_200,
+            close: 78_600,
+            adjusted_close: 15_720,
+            volume: 13_502_112,
+            trading_value: 1_060_864_459_900,
+          },
+        ],
+      };
+    },
+  };
+
+  const provider = await loadBars(pool, ['005930.KS'], { upTo: '2022-01-03' });
+  assert.match(calls[0].text, /FROM market_daily_bars/);
+  assert.doesNotMatch(calls[0].text, /kind = 'common'/);
+  assert.equal(provider.get('005930.KS')[0].adjustedClose, 15_720);
+
+  const exchange = await loadBars(pool, ['005930.KS'], {
+    upTo: '2022-01-03',
+    source: 'krx',
+  });
+  assert.match(calls[1].text, /FROM krx_daily_bars/);
+  // Only common shares, and only rows whose restatement has been stored.
+  assert.match(calls[1].text, /kind = 'common'/);
+  assert.match(calls[1].text, /adjusted_close IS NOT NULL/);
+  // The restated columns stand in for open/high/low, so indicators and the
+  // traded close never come from different scales.
+  assert.match(calls[1].text, /adjusted_open AS open/);
+  assert.equal(exchange.get('005930.KS')[0].adjustedClose, 15_720);
+
+  await assert.rejects(
+    () => loadBars(pool, ['A'], { upTo: '2022-01-03', source: 'yahoo' }),
+    /알 수 없는 일봉 자료원/,
+  );
+  // An empty symbol list never reaches the database at all.
+  assert.equal((await loadBars(pool, [], { upTo: '2022-01-03' })).size, 0);
+  assert.equal(calls.length, 2);
+});
+
+test('the exchange source is declared as Korea-only and free of survivorship', () => {
+  assert.deepEqual(BAR_SOURCES.krx.markets, ['KRW']);
+  assert.equal(BAR_SOURCES.krx.survivorshipFree, true);
+  assert.deepEqual(BAR_SOURCES.provider.markets, ['KRW', 'USD']);
+  assert.equal(BAR_SOURCES.provider.survivorshipFree, false);
 });

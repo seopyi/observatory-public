@@ -4,6 +4,7 @@
  *   node krx-backfill.mjs --from 2022-01-01 --to 2026-09-18
  *   node krx-backfill.mjs --from 2022-01-01 --to 2026-09-18 --limit 50
  *   node krx-backfill.mjs --status --from 2022-01-01 --to 2026-09-18
+ *   node krx-backfill.mjs --adjust                   restate prices, once per symbol
  *   node krx-backfill.mjs --gap                      what the other source misses
  *
  * Progress lives in the database, so stopping costs nothing: the next run asks
@@ -12,7 +13,12 @@
 import { createPool, initializeSchema, withTransaction } from './src/db.mjs';
 import { loadConfig } from './src/config.mjs';
 import { createKrxFetcher } from './src/trading/krx-daily.mjs';
-import { runKrxBackfill, pendingSessions } from './src/trading/krx-store.mjs';
+import {
+  runKrxBackfill,
+  pendingSessions,
+  adjustSymbol,
+  symbolsNeedingAdjustment,
+} from './src/trading/krx-store.mjs';
 
 const args = process.argv.slice(2);
 const has = (flag) => args.includes(flag);
@@ -126,6 +132,31 @@ async function gap(pool) {
   }
 }
 
+/**
+ * Restate every symbol whose stored adjustment is stale. Cheap to repeat: a
+ * symbol already current is not touched, so this runs after each collection pass
+ * rather than being a separate thing to remember.
+ */
+async function adjust(pool) {
+  const symbols = await symbolsNeedingAdjustment(pool);
+  out(`보정이 필요한 종목 ${symbols.length}개`);
+  const started = Date.now();
+  let done = 0;
+  let bars = 0;
+  for (const symbol of symbols) {
+    if (stopping) break;
+    bars += await adjustSymbol(pool, symbol);
+    done += 1;
+    if (done % 200 === 0)
+      out(
+        `  [${done}/${symbols.length}] ${((Date.now() - started) / 60000).toFixed(1)}분`,
+      );
+  }
+  out(
+    `보정 완료 ${done}종목 · 일봉 ${bars.toLocaleString()} · ${((Date.now() - started) / 60000).toFixed(1)}분`,
+  );
+}
+
 async function main() {
   const config = loadConfig();
   const pool = createPool(config.databaseUrl);
@@ -133,6 +164,7 @@ async function main() {
     await initializeSchema(pool);
     const from = value('--from', '2022-01-01');
     const to = value('--to', new Date().toISOString().slice(0, 10));
+    if (has('--adjust')) return await adjust(pool);
     if (has('--gap')) return await gap(pool);
     if (has('--status')) return await status(pool, from, to);
 
@@ -165,6 +197,8 @@ async function main() {
       `완료 ${totals.done} · 휴장 ${totals.empty} · 실패 ${totals.failed} · ` +
         `일봉 ${totals.bars.toLocaleString()} · ${((Date.now() - started) / 60000).toFixed(1)}분`,
     );
+    out('');
+    if (!stopping) await adjust(pool);
     out('');
     await status(pool, from, to);
   } finally {

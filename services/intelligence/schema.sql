@@ -256,6 +256,16 @@ CREATE TABLE IF NOT EXISTS krx_daily_bars (
 );
 ALTER TABLE krx_daily_bars ADD COLUMN IF NOT EXISTS prev_change DOUBLE PRECISION;
 ALTER TABLE krx_daily_bars ADD COLUMN IF NOT EXISTS change_pct DOUBLE PRECISION;
+-- Restated in the newest session's share terms, computed once over each symbol's
+-- whole history rather than per replay window: a window-local scale would change
+-- between windows, and a position held across one would be marked against a
+-- different currency than it was opened in.
+ALTER TABLE krx_daily_bars ADD COLUMN IF NOT EXISTS adjusted_open DOUBLE PRECISION;
+ALTER TABLE krx_daily_bars ADD COLUMN IF NOT EXISTS adjusted_high DOUBLE PRECISION;
+ALTER TABLE krx_daily_bars ADD COLUMN IF NOT EXISTS adjusted_low DOUBLE PRECISION;
+ALTER TABLE krx_daily_bars ADD COLUMN IF NOT EXISTS adjusted_close DOUBLE PRECISION;
+ALTER TABLE krx_daily_bars ADD COLUMN IF NOT EXISTS adjusted_volume DOUBLE PRECISION;
+ALTER TABLE krx_daily_bars ADD COLUMN IF NOT EXISTS adjusted_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS krx_daily_bars_by_date
   ON krx_daily_bars (session_date, kind);
 

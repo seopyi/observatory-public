@@ -298,20 +298,53 @@ export function trackedSymbols(candidates, state, benchmarks = BENCHMARKS) {
 }
 
 /** Bars for a set of symbols, keyed by symbol, ascending, bounded by date. */
+/**
+ * Where a replay reads its prices from.
+ *
+ * `provider` is the quote provider's adjusted series, which has no delisted
+ * companies in it at all. `krx` is the exchange's own board, which does, with
+ * the restatement computed once per symbol and stored - see krx-adjust.mjs for
+ * why that cannot be done per window. The exchange has no US listings, so a krx
+ * replay is Korea only, and the caller is told that rather than left to notice.
+ */
+export const BAR_SOURCES = Object.freeze({
+  provider: {
+    table: 'market_daily_bars',
+    close: 'adjusted_close',
+    where: '',
+    markets: ['KRW', 'USD'],
+    survivorshipFree: false,
+  },
+  krx: {
+    table: 'krx_daily_bars',
+    close: 'adjusted_close',
+    // Only common shares, and only rows whose restatement has been computed.
+    where: `AND kind = 'common' AND adjusted_close IS NOT NULL`,
+    markets: ['KRW'],
+    survivorshipFree: true,
+  },
+});
+
 export async function loadBars(
   pool,
   symbols,
-  { upTo, lookbackDays = LOOKBACK_DAYS },
+  { upTo, lookbackDays = LOOKBACK_DAYS, source = 'provider' },
 ) {
   if (!symbols.length) return new Map();
+  const spec = BAR_SOURCES[source];
+  if (!spec) throw new Error(`알 수 없는 일봉 자료원: ${source}`);
   const rows = (
     await pool.query(
-      `SELECT symbol, session_date::text AS date, open, high, low, close,
-              adjusted_close, volume, trading_value
-       FROM market_daily_bars
+      `SELECT symbol, session_date::text AS date,
+              ${spec.table === 'krx_daily_bars' ? 'adjusted_open AS open, adjusted_high AS high, adjusted_low AS low, close' : 'open, high, low, close'},
+              ${spec.close} AS adjusted_close,
+              ${spec.table === 'krx_daily_bars' ? 'adjusted_volume AS volume' : 'volume'},
+              trading_value
+       FROM ${spec.table}
        WHERE symbol = ANY($1)
          AND session_date <= $2
          AND session_date >= $2::date - $3::int
+         ${spec.where}
        ORDER BY symbol, session_date ASC`,
       [symbols, upTo, lookbackDays],
     )
