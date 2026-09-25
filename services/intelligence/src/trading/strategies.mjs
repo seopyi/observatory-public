@@ -14,6 +14,50 @@ export const SWING_POLICY = Object.freeze({
   maxHoldingDays: 30,
 });
 
+/**
+ * Round-three research candidates. Registered here so the ledger, the screen and
+ * the replay all name them the same way; they are not part of the router and
+ * cannot be selected by it. Rationale and the pass criteria are frozen in
+ * docs/strategy-preregistration-2026-09-25.md.
+ */
+export const RESEARCH_CANDIDATES = Object.freeze([
+  {
+    id: 'c1-momentum-12-1',
+    name: 'C1 12-1 모멘텀',
+    source: 'Jegadeesh & Titman (1993), Asness et al. (2013)',
+  },
+  {
+    id: 'c2-high-52w',
+    name: 'C2 52주 고점 근접',
+    source: 'George & Hwang (2004)',
+  },
+  {
+    id: 'c3-reversal-1m',
+    name: 'C3 단기 반전',
+    source: 'Jegadeesh (1990), Lehmann (1990)',
+  },
+  {
+    id: 'c4-low-volatility',
+    name: 'C4 저변동성',
+    source: 'Haugen & Baker (1991), Baker et al. (2011)',
+  },
+  {
+    id: 'c5-vol-scaled',
+    name: 'C5 변동성 역가중',
+    source: 'Moskowitz, Ooi & Pedersen (2012)',
+  },
+  {
+    id: 'c6-momentum-regime',
+    name: 'C6 모멘텀 + 시장 국면',
+    source: 'Daniel & Moskowitz (2016)',
+  },
+  {
+    id: 'c7-breakout-control',
+    name: 'C7 돌파 (대조군)',
+    source: '기존 엔진 규칙 · 새 후보의 비교 기준',
+  },
+]);
+
 export const STRATEGIES = [
   {
     id: OBSERVATION_STRATEGY,
@@ -74,6 +118,13 @@ export const STRATEGIES = [
     description: '개별 체결의 매수·매도 구분과 호가 잔량 미연결',
   },
 ];
+for (const candidate of RESEARCH_CANDIDATES)
+  STRATEGIES.push({
+    ...candidate,
+    status: 'research',
+    description: `3차 검증 후보. 근거: ${candidate.source}`,
+  });
+
 const check = (label, passed, value) => ({
   label,
   passed: Boolean(passed),
@@ -311,15 +362,107 @@ export function strategyAssessment(
       swingSignalScore >= swingMinSignals,
     signalScore: swingSignalScore,
   };
+  // Round-three candidates, frozen in docs/strategy-preregistration-2026-09-25.md
+  // before any of them was scored. Each is the published definition, not a
+  // variant tuned here: the thresholds below are either the literature's or the
+  // ones already in this file, and none of them was chosen by looking at how it
+  // did on our data. Ranking against the rest of the market is not available in
+  // a per-instrument check, so each uses the absolute form of its own measure.
+  const research = [
+    {
+      id: 'c1-momentum-12-1',
+      checks: [
+        ...shared,
+        check(
+          '12개월 모멘텀(직전 1개월 제외) 양수',
+          f?.momentum12m1 > 0,
+          number(f?.momentum12m1, '%'),
+        ),
+      ],
+    },
+    {
+      id: 'c2-high-52w',
+      checks: [
+        ...shared,
+        check(
+          '52주 범위 상단 20% 이내',
+          f?.high252Position >= 0.8,
+          number(f?.high252Position),
+        ),
+      ],
+    },
+    {
+      id: 'c3-reversal-1m',
+      checks: [
+        ...shared,
+        check(
+          '최근 1개월 수익률 음수 · 단기 반전',
+          f?.reversal1m < 0,
+          number(f?.reversal1m, '%'),
+        ),
+      ],
+    },
+    {
+      id: 'c4-low-volatility',
+      checks: [
+        ...shared,
+        check(
+          '60일 실현 변동성 30% 미만',
+          f?.realizedVol60 > 0 && f.realizedVol60 < 30,
+          number(f?.realizedVol60, '%'),
+        ),
+      ],
+    },
+    {
+      // Same entries as C1; the difference is in planRisk, where the size is
+      // scaled by volatility rather than in which names are taken.
+      id: 'c5-vol-scaled',
+      checks: [
+        ...shared,
+        check(
+          '12개월 모멘텀(직전 1개월 제외) 양수',
+          f?.momentum12m1 > 0,
+          number(f?.momentum12m1, '%'),
+        ),
+        check(
+          '변동성 자료 확보',
+          f?.realizedVol60 > 0,
+          number(f?.realizedVol60, '%'),
+        ),
+      ],
+    },
+    {
+      id: 'c6-momentum-regime',
+      checks: [
+        ...shared,
+        check(
+          '12개월 모멘텀(직전 1개월 제외) 양수',
+          f?.momentum12m1 > 0,
+          number(f?.momentum12m1, '%'),
+        ),
+        check(
+          '지수가 200일 평균 위',
+          Number.isFinite(benchmark?.features?.sma200) &&
+            benchmark.price > benchmark.features.sma200,
+          `${number(benchmark?.price)} / ${number(benchmark?.features?.sma200)}`,
+        ),
+      ],
+    },
+    // C7 is the existing breakout rule, entered as the control. A new candidate
+    // that cannot beat it has not earned anything.
+    { id: 'c7-breakout-control', checks: breakout },
+  ];
+
   const candidates = [
     { id: 'breakout', checks: breakout },
     { id: 'momentum', checks: momentum },
     { id: 'mean-reversion', checks: reversion },
     { id: OBSERVATION_STRATEGY, checks: observation },
     swing,
+    ...research,
   ].map((item) => ({
     ...item,
-    name: STRATEGIES.find((s) => s.id === item.id).name,
+    name: STRATEGIES.find((s) => s.id === item.id)?.name ?? item.id,
     eligible: item.eligible ?? item.checks.every((c) => c.passed),
   }));
   const chosen =

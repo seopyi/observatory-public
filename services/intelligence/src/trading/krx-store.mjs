@@ -181,8 +181,13 @@ export async function adjustSymbol(pool, symbol) {
       const params = [];
       chunk.forEach((bar, i) => {
         const at = i * 7;
+        // Every column is cast explicitly: an untyped parameter inside VALUES
+        // is inferred as text, and the UPDATE then fails on type rather than
+        // coercing, which is the better of the two failures but still a failure.
         values.push(
-          `($${at + 1},$${at + 2}::date,$${at + 3},$${at + 4},$${at + 5},$${at + 6},$${at + 7})`,
+          `($${at + 1}::text,$${at + 2}::date,$${at + 3}::double precision,` +
+            `$${at + 4}::double precision,$${at + 5}::double precision,` +
+            `$${at + 6}::double precision,$${at + 7}::double precision)`,
         );
         params.push(
           symbol,
