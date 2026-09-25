@@ -6,8 +6,9 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
-COPY schema.sql server.mjs worker.mjs backfill.mjs backtest.mjs regime-history.mjs ./
+COPY schema.sql server.mjs worker.mjs backfill.mjs backtest.mjs regime-history.mjs      krx-backfill.mjs disclosure-eval.mjs ./
 COPY src ./src
+COPY data ./data
 
 USER node
 EXPOSE 4010

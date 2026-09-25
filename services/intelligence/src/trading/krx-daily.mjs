@@ -82,6 +82,8 @@ export function parseKrxDaily(body, market) {
         high: numberOf(row?.TDD_HGPRC),
         low: numberOf(row?.TDD_LWPRC),
         close,
+        prevChange: numberOf(row?.CMPPREVDD_PRC),
+        changePct: numberOf(row?.FLUC_RT),
         volume: numberOf(row?.ACC_TRDVOL),
         tradingValue: numberOf(row?.ACC_TRDVAL),
         marketCap: numberOf(row?.MKTCAP),

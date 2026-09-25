@@ -240,6 +240,13 @@ CREATE TABLE IF NOT EXISTS krx_daily_bars (
   high DOUBLE PRECISION,
   low DOUBLE PRECISION,
   close DOUBLE PRECISION NOT NULL,
+  -- The exchange's own change against the previous session. On an ex-rights day
+  -- it is measured from the adjusted reference price, not the raw prior close,
+  -- so the disagreement between this and close/prior_close IS the adjustment
+  -- factor - and it lands on the day the price actually moved, which in Korea is
+  -- weeks before the new shares are listed.
+  prev_change DOUBLE PRECISION,
+  change_pct DOUBLE PRECISION,
   volume DOUBLE PRECISION,
   trading_value DOUBLE PRECISION,
   market_cap DOUBLE PRECISION,
@@ -247,6 +254,8 @@ CREATE TABLE IF NOT EXISTS krx_daily_bars (
   fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY (symbol, session_date)
 );
+ALTER TABLE krx_daily_bars ADD COLUMN IF NOT EXISTS prev_change DOUBLE PRECISION;
+ALTER TABLE krx_daily_bars ADD COLUMN IF NOT EXISTS change_pct DOUBLE PRECISION;
 CREATE INDEX IF NOT EXISTS krx_daily_bars_by_date
   ON krx_daily_bars (session_date, kind);
 

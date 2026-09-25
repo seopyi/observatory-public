@@ -6,49 +6,65 @@
  * average over that boundary is meaningless, and a replay would read a 98% crash
  * on the morning of the split.
  *
- * The share count is what separates a split from every other reason a price
- * jumps. On a split the company issues no value: the number of shares rises by
- * the same factor the price falls by, so shares x price is unchanged across the
- * boundary. A rights issue also raises the share count, but it raises it while
- * the price moves for its own reasons, so the product moves too and this leaves
- * it alone. That joint test is the whole idea; a share count on its own would
- * "adjust" every convertible bond conversion into a fake price crash.
+ * The exchange states the factor itself, if you read the right field. Its
+ * reported change for a session is measured from that session's reference price,
+ * and on an ex-rights day the reference price is the adjusted one. So when the
+ * close divided by the previous close disagrees with the change the exchange
+ * reported, the disagreement is exactly the corporate action - and it lands on
+ * the day the price moved.
+ *
+ * That day matters. A first attempt here compared the share count with the price
+ * on the same session, which cannot work in this market: new shares are listed
+ * weeks after the ex-rights date, so on the listing day the count doubles while
+ * the price sits still, and on the ex-rights day the price halves while the count
+ * sits still. Neither day passes a same-session test. Checked against the other
+ * source over 105 symbols, that approach missed 60 of them.
  *
  * Dividends are not adjusted for. The exchange does not publish them here, and
  * inventing them would be worse than leaving a known, stated gap.
  */
 
-/** A split worth adjusting for changes the share count by at least half again. */
-const MIN_RATIO = 1.5;
-/** How far shares x price may drift across the boundary and still be a split. */
-const VALUE_TOLERANCE = 0.08;
+/** Below this the disagreement is rounding in the reported change, not an event. */
+const MIN_FACTOR_DRIFT = 0.02;
+/** A reported change this large is a limit move, where rounding is worth more. */
+const ROUNDING_GUARD = 0.005;
 
 const ratioOf = (after, before) =>
   before > 0 && after > 0 ? after / before : null;
 
 /**
- * Corporate actions found in one symbol's series, oldest first. Each entry says
- * "on this session the share count changed by `ratio` and the price moved the
- * opposite way by the same amount".
+ * The reference price the exchange measured this session's change from. The
+ * reported change is `close - prevChange`, which on an ordinary day equals the
+ * previous close and on an ex-rights day is the adjusted one.
  */
+function referencePrice(bar) {
+  if (Number.isFinite(bar?.prevChange)) return bar.close - bar.prevChange;
+  if (Number.isFinite(bar?.changePct) && bar.changePct !== -100)
+    return bar.close / (1 + bar.changePct / 100);
+  return null;
+}
+
 export function detectSplits(bars) {
   const out = [];
   for (let i = 1; i < bars.length; i += 1) {
     const previous = bars[i - 1];
     const current = bars[i];
-    const shareRatio = ratioOf(current.listedShares, previous.listedShares);
-    const priceRatio = ratioOf(current.close, previous.close);
-    if (!shareRatio || !priceRatio) continue;
-    if (shareRatio < MIN_RATIO && shareRatio > 1 / MIN_RATIO) continue;
-    // Value per share times share count: unchanged by a split, moved by anything
-    // that actually raises or returns capital.
-    const valueDrift = Math.abs(shareRatio * priceRatio - 1);
-    if (valueDrift > VALUE_TOLERANCE) continue;
+    const reference = referencePrice(current);
+    if (!(reference > 0) || !(previous.close > 0)) continue;
+    // What the previous close became overnight, in this session's terms. One on
+    // an ordinary day; one half after a two-for-one; two after a one-for-two.
+    const factor = previous.close / reference;
+    if (Math.abs(factor - 1) < MIN_FACTOR_DRIFT) continue;
+    // A one-tick rounding in a reported change on a cheap share can look like a
+    // small action. Require the move to be bigger than that rounding can explain.
+    const tick = Math.abs(current.close) * ROUNDING_GUARD;
+    if (Math.abs(previous.close - reference) < tick) continue;
     out.push({
       sessionDate: current.sessionDate,
-      ratio: shareRatio,
-      priceRatio,
-      valueDrift,
+      ratio: factor,
+      reference,
+      priceRatio: ratioOf(current.close, previous.close),
+      shareRatio: ratioOf(current.listedShares, previous.listedShares),
     });
   }
   return out;

@@ -9,13 +9,13 @@ import { MARKETS, sessionDatesBetween } from './krx-daily.mjs';
  */
 export async function saveSession(pool, { sessionDate, market, bars }) {
   return withTransaction(pool, async (client) => {
-    for (const chunk of chunkForBind(bars, 15)) {
+    for (const chunk of chunkForBind(bars, 17)) {
       const values = [];
       const params = [];
       chunk.forEach((bar, i) => {
-        const at = i * 15;
+        const at = i * 17;
         values.push(
-          `($${at + 1},$${at + 2},$${at + 3},$${at + 4},$${at + 5},$${at + 6},$${at + 7},$${at + 8},$${at + 9},$${at + 10},$${at + 11},$${at + 12},$${at + 13},$${at + 14},$${at + 15})`,
+          `($${at + 1},$${at + 2},$${at + 3},$${at + 4},$${at + 5},$${at + 6},$${at + 7},$${at + 8},$${at + 9},$${at + 10},$${at + 11},$${at + 12},$${at + 13},$${at + 14},$${at + 15},$${at + 16},$${at + 17})`,
         );
         params.push(
           bar.symbol,
@@ -29,6 +29,8 @@ export async function saveSession(pool, { sessionDate, market, bars }) {
           bar.high,
           bar.low,
           bar.close,
+          bar.prevChange,
+          bar.changePct,
           bar.volume,
           bar.tradingValue,
           bar.marketCap,
@@ -38,12 +40,14 @@ export async function saveSession(pool, { sessionDate, market, bars }) {
       await client.query(
         `INSERT INTO krx_daily_bars
            (symbol, session_date, issue_code, market, name, board, kind,
-            open, high, low, close, volume, trading_value, market_cap, listed_shares)
+            open, high, low, close, prev_change, change_pct,
+            volume, trading_value, market_cap, listed_shares)
          VALUES ${values.join(',')}
          ON CONFLICT (symbol, session_date) DO UPDATE SET
            name = EXCLUDED.name, board = EXCLUDED.board, kind = EXCLUDED.kind,
            open = EXCLUDED.open, high = EXCLUDED.high, low = EXCLUDED.low,
-           close = EXCLUDED.close, volume = EXCLUDED.volume,
+           close = EXCLUDED.close, prev_change = EXCLUDED.prev_change,
+           change_pct = EXCLUDED.change_pct, volume = EXCLUDED.volume,
            trading_value = EXCLUDED.trading_value, market_cap = EXCLUDED.market_cap,
            listed_shares = EXCLUDED.listed_shares, fetched_at = NOW()`,
         params,
