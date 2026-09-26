@@ -40,14 +40,18 @@ const instrument = (time = at, decisionRoute = route) => ({
   },
   assessment: { setup: '돌파', decisionRoute },
 });
+const recommendations = (state) => state.hybridExperiment.recommendations;
+const actions = (state) => state.hybridExperiment.actions;
 
 test('review routes create one stable recommendation per signal', () => {
   const state = { id: 'market', recommendations: [] };
   syncRecommendations(state, [instrument()], at);
   syncRecommendations(state, [instrument(at + 60_000)], at + 60_000);
-  assert.equal(state.recommendations.length, 1);
-  assert.equal(state.recommendations[0].status, 'pending');
-  assert.equal(state.recommendations[0].plan.stopPrice, 95);
+  assert.equal(recommendations(state).length, 1);
+  assert.equal(recommendations(state)[0].status, 'pending');
+  assert.equal(recommendations(state)[0].plan.stopPrice, 95);
+  assert.equal(state.recommendations, undefined);
+  assert.equal(state.hybridExperiment.mode, 'shadow');
 });
 
 test('approval waits for a later quote and only records a shadow result', () => {
@@ -57,7 +61,7 @@ test('approval waits for a later quote and only records a shadow result', () => 
     instruments: [instrument()],
   };
   syncRecommendations(state, [instrument()], at);
-  const rec = state.recommendations[0];
+  const rec = recommendations(state)[0];
   decideRecommendation(
     state,
     {
@@ -83,7 +87,7 @@ test('a changed route invalidates approval before it can be revalidated', () => 
     instruments: [instrument()],
   };
   syncRecommendations(state, [instrument()], at);
-  const rec = state.recommendations[0];
+  const rec = recommendations(state)[0];
   decideRecommendation(
     state,
     {
@@ -108,6 +112,25 @@ test('a changed route invalidates approval before it can be revalidated', () => 
   assert.equal(rec.closeReason, '공시 위험');
 });
 
+test('a changed strategy configuration invalidates the old recommendation', () => {
+  const state = {
+    id: 'market',
+    config: { riskPerTradePct: 0.5 },
+    instruments: [instrument()],
+  };
+  syncRecommendations(state, state.instruments, at);
+  const rec = recommendations(state)[0];
+  const changedRoute = { ...route, configurationKey: 'changed-config' };
+  syncRecommendations(
+    state,
+    [instrument(at + 60_000, changedRoute)],
+    at + 60_000,
+  );
+  assert.equal(rec.status, 'invalidated');
+  assert.equal(recommendations(state).length, 2);
+  assert.notEqual(recommendations(state)[0].signalKey, rec.signalKey);
+});
+
 test('expired recommendations cannot be approved', () => {
   const state = {
     id: 'market',
@@ -115,7 +138,7 @@ test('expired recommendations cannot be approved', () => {
     instruments: [instrument()],
   };
   syncRecommendations(state, [instrument()], at);
-  const rec = state.recommendations[0];
+  const rec = recommendations(state)[0];
   decideRecommendation(
     state,
     {
@@ -126,7 +149,7 @@ test('expired recommendations cannot be approved', () => {
     at + 300_001,
   );
   assert.equal(rec.status, 'expired');
-  assert.equal(state.recommendationActions.length, 0);
+  assert.equal(actions(state).length, 0);
 });
 
 test('approval fails closed when a completed minute bar is missing', () => {
@@ -143,7 +166,7 @@ test('approval fails closed when a completed minute bar is missing', () => {
         state,
         {
           requestId: 'request-4',
-          recommendationId: state.recommendations[0].id,
+          recommendationId: recommendations(state)[0].id,
           verdict: 'approve',
         },
         at + 1_000,

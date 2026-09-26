@@ -1,7 +1,4 @@
-import {
-  classifyByRules,
-  reportNameOf,
-} from './disclosure-classify.mjs';
+import { classifyByRules, reportNameOf } from './disclosure-classify.mjs';
 import { DISCLOSURE_CATEGORIES } from './disclosure-taxonomy.mjs';
 
 export const EVENT_RISK_POLICY_VERSION = 'event-risk-v1';
@@ -11,7 +8,11 @@ const BLOCK_DAYS = Object.freeze({
   contractCancel: 3,
   distress: 7,
 });
-const CAUTION_DAYS = Object.freeze({ earnings: 1, governance: 2, liability: 2 });
+const CAUTION_DAYS = Object.freeze({
+  earnings: 1,
+  governance: 2,
+  liability: 2,
+});
 
 const activeSinceFirstSeen = (item, days, now) => {
   const firstSeen = Date.parse(item.firstSeenAt ?? '');
@@ -63,7 +64,8 @@ export function assessEventRisk(items = [], coverage, now = Date.now()) {
     const prior = newestByCorrection.get(key);
     if (
       !prior ||
-      Date.parse(normalized.firstSeenAt ?? '') > Date.parse(prior.firstSeenAt ?? '')
+      Date.parse(normalized.firstSeenAt ?? '') >
+        Date.parse(prior.firstSeenAt ?? '')
     )
       newestByCorrection.set(key, normalized);
   }

@@ -6,6 +6,7 @@ import {
 } from '../src/trading/decision-router.mjs';
 
 const now = Date.parse('2026-09-26T01:00:00Z');
+const configurationKey = 'config-test';
 const instrument = {
   symbol: '005930.KS',
   currency: 'KRW',
@@ -33,9 +34,15 @@ const risk = {
   cost: { multiple: 1 },
 };
 const qualified = {
+  policyVersion: 'hybrid-forward-v1',
+  decisionPolicyVersion: 'hybrid-shadow-v1',
+  configurationKey,
+  locked: true,
+  eligible: true,
   closedTrades: 250,
   averageR: 0.12,
   profitFactor: 1.25,
+  profitFactorUnbounded: false,
   doubleCostCumulativeR: 2,
   positiveWindows: 2,
 };
@@ -46,7 +53,9 @@ test('an eligible setup without preregistered performance is review, never autom
   assert.equal(result.automationEligible, false);
   assert.match(result.scoreMeaning, /승률이 아닙니다/);
   assert.ok(result.score >= 60);
-  assert.ok(result.reviewReasons.some((reason) => reason.includes('성과 자료')));
+  assert.ok(
+    result.reviewReasons.some((reason) => reason.includes('성과 자료')),
+  );
 });
 
 test('a high score becomes auto paper only with every strategy evidence gate', () => {
@@ -55,6 +64,7 @@ test('a high score becomes auto paper only with every strategy evidence gate', (
     assessment,
     risk,
     strategyEvidence: qualified,
+    configurationKey,
     eventRisk: { status: 'clear', reasons: [] },
     now,
   });
@@ -68,11 +78,47 @@ test('one failed validation gate keeps an otherwise perfect setup in review', ()
     assessment,
     risk,
     strategyEvidence: { ...qualified, closedTrades: 199 },
+    configurationKey,
     eventRisk: { status: 'clear', reasons: [] },
     now,
   });
   assert.equal(result.route, DECISION_ROUTES.REVIEW);
   assert.ok(result.reviewReasons.some((reason) => reason.includes('200개')));
+});
+
+test('a different policy or configuration can never borrow prior evidence', () => {
+  for (const strategyEvidence of [
+    { ...qualified, decisionPolicyVersion: 'older-router' },
+    { ...qualified, configurationKey: 'other-config' },
+  ]) {
+    const result = routeTradeDecision({
+      instrument,
+      assessment,
+      risk,
+      strategyEvidence,
+      configurationKey,
+      eventRisk: { status: 'clear', reasons: [] },
+      now,
+    });
+    assert.equal(result.route, DECISION_ROUTES.REVIEW);
+  }
+});
+
+test('a completed sample with no losing trades has an unbounded profit factor', () => {
+  const result = routeTradeDecision({
+    instrument,
+    assessment,
+    risk,
+    strategyEvidence: {
+      ...qualified,
+      profitFactor: null,
+      profitFactorUnbounded: true,
+    },
+    configurationKey,
+    eventRisk: { status: 'clear', reasons: [] },
+    now,
+  });
+  assert.equal(result.route, DECISION_ROUTES.AUTO_PAPER);
 });
 
 test('unknown event coverage cannot enter auto paper even with validated performance', () => {
@@ -81,6 +127,7 @@ test('unknown event coverage cannot enter auto paper even with validated perform
     assessment,
     risk,
     strategyEvidence: qualified,
+    configurationKey,
     now,
   });
   assert.equal(result.route, DECISION_ROUTES.REVIEW);
@@ -92,6 +139,7 @@ test('a hard event block overrides score and validated performance', () => {
     assessment,
     risk,
     strategyEvidence: qualified,
+    configurationKey,
     eventRisk: { status: 'blocked', reasons: ['상장폐지 위험 공시'] },
     now,
   });

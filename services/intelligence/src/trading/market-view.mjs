@@ -1,4 +1,11 @@
 import { snapshotState } from './engine.mjs';
+import { brokerPaperStatus, createBrokerPaperBook } from './broker-paper.mjs';
+import { readHybridLedger } from './hybrid-ledger.mjs';
+import {
+  summarizeAutoPaperOutcomes,
+  summarizeRecommendationOutcomes,
+} from './recommendation-outcomes.mjs';
+import { strategyConfigurationKey } from './validation-policy.mjs';
 
 const COMPARISON_PRESENTATION = Object.freeze({
   'observation-baseline': {
@@ -220,6 +227,7 @@ export function buildMarketTradingView(
   checkedAt,
 ) {
   const view = snapshotState(state);
+  const hybrid = readHybridLedger(state);
   const comparisons = Object.entries(state.comparisons ?? {}).map(
     ([id, child]) => {
       const childView = snapshotState(child);
@@ -273,6 +281,9 @@ export function buildMarketTradingView(
     config: state.config,
     marketData: state.marketData,
     eventCoverage: state.eventCoverage ?? null,
+    brokerPaperSafety: brokerPaperStatus(
+      state.brokerPaper ?? createBrokerPaperBook({ now: Date.now() }),
+    ),
     universe: state.universe,
     instruments: state.instruments?.map(publicInstrument),
     benchmarks: state.benchmarks?.map(publicBenchmark),
@@ -284,8 +295,22 @@ export function buildMarketTradingView(
     riskBudgets: riskBudgetStatus(state, view.accounts),
     positions: view.positions.map(publicPosition),
     pendingOrders: state.pending.map(publicPendingOrder),
-    recommendations: (state.recommendations ?? []).slice(0, 50),
-    recommendationActions: (state.recommendationActions ?? []).slice(0, 100),
+    hybridExperiment: {
+      id: hybrid.id,
+      version: hybrid.version,
+      mode: hybrid.mode,
+      updatedAt: hybrid.updatedAt ?? null,
+      autoPaperTradeCount: hybrid.autoPaperTrades.length,
+    },
+    recommendations: hybrid.recommendations.slice(0, 50),
+    recommendationActions: hybrid.actions.slice(0, 100),
+    autoPaperTrades: hybrid.autoPaperTrades.slice(0, 50),
+    autoPaperPerformance: summarizeAutoPaperOutcomes(hybrid.autoPaperTrades),
+    recommendationPerformance: summarizeRecommendationOutcomes(
+      hybrid.recommendations,
+      Date.parse(checkedAt ?? '') || Date.now(),
+      strategyConfigurationKey(state.config),
+    ),
     orders: state.orders.map(publicDecision),
     events: state.events.map(publicDecision),
     journal: state.journal,

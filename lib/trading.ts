@@ -35,6 +35,7 @@ export type TradingDecisionRoute = {
   score: number;
   scoreMeaning: string;
   policyVersion: string;
+  configurationKey: string;
   evaluatedAt: string;
   expiresAt: string;
   strategyId: string | null;
@@ -49,11 +50,15 @@ export type TradingDecisionRoute = {
   }>;
   plan: {
     entryPrice: number;
+    triggerPrice?: number | null;
     stopPrice: number;
+    invalidationPrice?: number;
     targetPrice: number;
+    initialRisk: number;
     maxQuantity: number;
     riskBudget?: number;
     stopDistancePct?: number;
+    cost: CostModel;
   } | null;
   shadow: boolean;
   automationEligible: boolean;
@@ -162,7 +167,16 @@ export type TradingSnapshot = {
     lastOrders?: TradingSnapshot['orders'];
   }>;
   pendingOrders?: TradingPendingOrder[];
+  hybridExperiment?: {
+    id: string;
+    version: number;
+    mode: 'shadow';
+    updatedAt: string | null;
+    autoPaperTradeCount: number;
+  };
   recommendations?: TradingRecommendation[];
+  autoPaperTrades?: TradingAutoPaperTrade[];
+  autoPaperPerformance?: AutoPaperPerformance;
   recommendationActions?: Array<{
     id: string;
     recommendationId: string;
@@ -171,6 +185,23 @@ export type TradingSnapshot = {
     at: string;
     shadow: boolean;
   }>;
+  recommendationPerformance?: RecommendationPerformance;
+  brokerPaperSafety?: {
+    environment: 'paper';
+    liveExecution: false;
+    submissionReady: boolean;
+    blockers: string[];
+    readiness: {
+      adapterId: string | null;
+      credentialsConfigured: boolean;
+      approvedMarketData: boolean;
+      paperSubmissionEnabled: boolean;
+      brokerConnected: boolean;
+    };
+    orders: number;
+    unknownOrders: number;
+    activeKillSwitches: number;
+  };
   archivedSimulation?: { orderCount: number; preserved: boolean };
   status: 'paused' | 'running' | 'stopped';
   tick: number;
@@ -256,6 +287,15 @@ export type TradingRecommendation = {
   currency: 'KRW' | 'USD';
   market: string;
   strategyId: string | null;
+  regimeCode: string;
+  scoreBucket: string;
+  evaluation: {
+    policyVersion: string;
+    decisionPolicyVersion: string;
+    configurationKey: string;
+    window: string | null;
+    frozenAtCreation: boolean;
+  };
   setup: string;
   status:
     | 'pending'
@@ -275,6 +315,19 @@ export type TradingRecommendation = {
   marketAt: string;
   price: number;
   plan: TradingDecisionRoute['plan'];
+  outcome: {
+    status: 'open' | 'closed' | 'ambiguous';
+    plan: NonNullable<TradingDecisionRoute['plan']>;
+    maxHoldingAt: string;
+    lastBarAt: string | null;
+    maxFavorableR: number;
+    maxAdverseR: number;
+    observedBars: number;
+    exitKind?: string;
+    exitMarketPrice?: number;
+    closedAt?: string;
+    r?: number | null;
+  } | null;
   reasons: string[];
   policyVersion: string;
   shadow: boolean;
@@ -284,6 +337,128 @@ export type TradingRecommendation = {
   revalidatedAt?: string;
   revalidatedMarketAt?: string;
   revalidatedPrice?: number;
+  userVerdict?: 'approve' | 'reject' | 'hold';
+};
+
+export type TradingAutoPaperTrade = {
+  id: string;
+  signalKey: string;
+  symbol: string;
+  name: string;
+  currency: 'KRW' | 'USD';
+  market: string;
+  sessionDate: string;
+  strategyId: string | null;
+  regimeCode: string;
+  route: 'AUTO_PAPER';
+  status:
+    | 'awaiting_entry'
+    | 'open'
+    | 'closed'
+    | 'ambiguous'
+    | 'cancelled'
+    | 'expired';
+  score: number;
+  createdAt: string;
+  evaluatedAt: string;
+  expiresAt: string;
+  marketAt: string;
+  signalPrice: number;
+  intendedPlan: TradingDecisionRoute['plan'];
+  plan: TradingDecisionRoute['plan'];
+  quantity: number;
+  fill: {
+    price: number;
+    quantity: number;
+    marketOpen: number;
+    slippageBps: number;
+    at: string;
+  } | null;
+  outcome: TradingRecommendation['outcome'];
+  policyVersion: string;
+  configurationKey: string;
+  shadow: true;
+  brokerSubmitted: false;
+  filledAt?: string;
+  closedAt?: string;
+  closeReason?: string;
+};
+
+export type RecommendationPerformance = {
+  count: number;
+  open: number;
+  ambiguous: number;
+  winRate: number | null;
+  averageR: number | null;
+  totalR: number;
+  profitFactor: number | null;
+  profitFactorUnbounded: boolean;
+  maxDrawdownR: number;
+  doubleCostTotalR: number;
+  claim: string;
+  byVerdict: Record<
+    'approve' | 'reject' | 'hold' | 'unreviewed',
+    {
+      count: number;
+      winRate: number | null;
+      averageR: number | null;
+      totalR: number;
+      profitFactor: number | null;
+      profitFactorUnbounded: boolean;
+      maxDrawdownR: number;
+      doubleCostTotalR: number;
+    }
+  >;
+  byStrategy: Record<string, RecommendationStats>;
+  byRegime: Record<string, RecommendationStats>;
+  byScoreBucket: Record<string, RecommendationStats>;
+  byWindow: Record<string, RecommendationStats>;
+  promotionByStrategy: Record<
+    string,
+    {
+      policyVersion: string;
+      decisionPolicyVersion: string;
+      configurationKey: string | null;
+      locked: boolean;
+      eligible: boolean;
+      closedTrades: number;
+      averageR: number | null;
+      profitFactor: number | null;
+      profitFactorUnbounded: boolean;
+      doubleCostCumulativeR: number;
+      maxDrawdownR: number;
+      completedWindows: number;
+      positiveWindows: number;
+      checks: Array<{ id: string; passed: boolean }>;
+    }
+  >;
+  validationPolicy: {
+    id: string;
+    criteria: Record<string, number>;
+    currentWindowExcluded: boolean;
+  };
+};
+
+export type RecommendationStats = {
+  count: number;
+  winRate: number | null;
+  averageR: number | null;
+  totalR: number;
+  profitFactor: number | null;
+  profitFactorUnbounded: boolean;
+  maxDrawdownR: number;
+  doubleCostTotalR: number;
+};
+
+export type AutoPaperPerformance = RecommendationStats & {
+  awaitingEntry: number;
+  open: number;
+  ambiguous: number;
+  cancelled: number;
+  expired: number;
+  byStrategy: Record<string, RecommendationStats>;
+  byRegime: Record<string, RecommendationStats>;
+  claim: string;
 };
 
 export type TradingEvidence = {

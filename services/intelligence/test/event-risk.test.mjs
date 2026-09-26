@@ -65,7 +65,11 @@ test('earnings are caution rather than a positive or negative prediction', () =>
 });
 
 test('missing or stale DART coverage stays unknown and cannot certify safety', () => {
-  const result = assessEventRisk([], { status: 'stale', reason: '수집 지연' }, now);
+  const result = assessEventRisk(
+    [],
+    { status: 'stale', reason: '수집 지연' },
+    now,
+  );
   assert.equal(result.status, 'unknown');
   assert.deepEqual(result.reasons, ['수집 지연']);
 });

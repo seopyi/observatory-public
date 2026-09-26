@@ -90,32 +90,50 @@ export async function commitMarketFrame(pool, frame, now = Date.now()) {
   });
 }
 
-export async function commandMarketTrading(pool, command, now = Date.now()) {
+export function validateMarketTradingCommand(command) {
   const review = command?.action === 'review';
-  const allowedKeys = review
-    ? ['action', 'requestId', 'recommendationId', 'verdict', 'note']
-    : ['action', 'requestId', 'config'];
+  const allowedKeys =
+    command?.action === 'configure'
+      ? ['action', 'requestId', 'config']
+      : review
+        ? ['action', 'requestId', 'recommendationId', 'verdict', 'note']
+        : ['action', 'requestId'];
   if (
     !command ||
-    !['start', 'pause', 'stop', 'configure', 'review'].includes(command.action) ||
+    typeof command !== 'object' ||
+    Array.isArray(command) ||
+    !['start', 'pause', 'stop', 'configure', 'review'].includes(
+      command.action,
+    ) ||
     typeof command.requestId !== 'string' ||
     !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
       command.requestId,
     ) ||
     Object.keys(command).some((key) => !allowedKeys.includes(key)) ||
+    (command.action === 'configure' &&
+      (!command.config ||
+        typeof command.config !== 'object' ||
+        Array.isArray(command.config))) ||
     (review &&
       (typeof command.recommendationId !== 'string' ||
+        !command.recommendationId.trim() ||
+        command.recommendationId.length > 1_000 ||
         !['approve', 'reject', 'hold'].includes(command.verdict) ||
         (command.note !== undefined &&
           (typeof command.note !== 'string' || command.note.length > 500))))
   )
     throw new Error('유효한 매매 명령과 고유 요청 번호가 필요합니다.');
+  return command;
+}
+
+export function marketTradingCommandSignature(command) {
+  validateMarketTradingCommand(command);
   const orderedConfig =
     command.config &&
     Object.fromEntries(
       Object.entries(command.config).sort(([a], [b]) => a.localeCompare(b)),
     );
-  const signature = createHash('sha256')
+  return createHash('sha256')
     .update(
       JSON.stringify({
         session: MARKET_SESSION,
@@ -127,6 +145,11 @@ export async function commandMarketTrading(pool, command, now = Date.now()) {
       }),
     )
     .digest('hex');
+}
+
+export async function commandMarketTrading(pool, command, now = Date.now()) {
+  validateMarketTradingCommand(command);
+  const signature = marketTradingCommandSignature(command);
   return withTransaction(pool, async (client) => {
     const result = await client.query(
       'SELECT payload FROM paper_trading_sessions WHERE id=$1 FOR UPDATE',
@@ -231,13 +254,15 @@ export async function marketEventCoverage(pool, now = Date.now()) {
         ? 'stale'
         : 'unavailable',
     source: 'OpenDART 최근 공시',
-    checkedAt: Number.isFinite(success) ? new Date(success).toISOString() : null,
+    checkedAt: Number.isFinite(success)
+      ? new Date(success).toISOString()
+      : null,
     reason: connected
       ? null
-      : row?.status_reason ??
+      : (row?.status_reason ??
         (row?.enabled === true
           ? 'OpenDART 최근 수집 성공을 확인할 수 없습니다.'
-          : 'DART_API_KEY가 없어 공식 공시 위험을 확인할 수 없습니다.'),
+          : 'DART_API_KEY가 없어 공식 공시 위험을 확인할 수 없습니다.')),
   };
 }
 
@@ -293,12 +318,10 @@ export function createMarketRunner(
       frame.eventCoverage = eventCoverage;
       for (const instrument of frame.instruments) {
         const relatedNews = news.filter((item) =>
-            instrument.stockCode
-              ? item.stockCode === instrument.stockCode
-              : item.title
-                  .toLowerCase()
-                  .includes(instrument.name.toLowerCase()),
-          );
+          instrument.stockCode
+            ? item.stockCode === instrument.stockCode
+            : item.title.toLowerCase().includes(instrument.name.toLowerCase()),
+        );
         const relatedEvents = officialEvents.filter(
           (item) => item.stockCode === instrument.stockCode,
         );
@@ -308,11 +331,7 @@ export function createMarketRunner(
           ).values(),
         ];
         instrument.relatedNews = evidence.slice(0, 3);
-        instrument.eventRisk = assessEventRisk(
-          evidence,
-          eventCoverage,
-          now(),
-        );
+        instrument.eventRisk = assessEventRisk(evidence, eventCoverage, now());
       }
       frame.collectedAt = new Date(now()).toISOString();
       const committed = await commitMarketFrame(pool, frame, now());

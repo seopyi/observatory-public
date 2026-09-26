@@ -1,4 +1,9 @@
-export const DECISION_POLICY_VERSION = 'hybrid-shadow-v1';
+import {
+  DECISION_POLICY_VERSION,
+  FORWARD_VALIDATION_POLICY,
+} from './validation-policy.mjs';
+
+export { DECISION_POLICY_VERSION };
 
 export const DECISION_ROUTES = Object.freeze({
   AUTO_PAPER: 'AUTO_PAPER',
@@ -20,21 +25,39 @@ function component(key, label, score, max, reasons) {
   };
 }
 
-function strategyQualification(evidence) {
+function strategyQualification(evidence, configurationKey) {
   if (!evidence)
     return {
       qualified: false,
       reasons: ['미사용 구간 전략 성과 자료가 연결되지 않았습니다.'],
     };
   const checks = [
+    [
+      '고정된 forward 검증 정책 자료',
+      evidence.policyVersion === FORWARD_VALIDATION_POLICY &&
+        evidence.locked === true,
+    ],
+    [
+      '현재 결정 정책과 같은 forward 표본',
+      evidence.decisionPolicyVersion === DECISION_POLICY_VERSION,
+    ],
+    [
+      '현재 전략 설정과 같은 forward 표본',
+      Boolean(configurationKey) &&
+        evidence.configurationKey === configurationKey,
+    ],
     ['완결 포지션 200개 이상', evidence.closedTrades >= 200],
     ['비용 후 평균 손익 +0.10 R 이상', evidence.averageR >= 0.1],
-    ['수익 팩터 1.20 이상', evidence.profitFactor >= 1.2],
+    [
+      '수익 팩터 1.20 이상',
+      evidence.profitFactorUnbounded === true || evidence.profitFactor >= 1.2,
+    ],
     ['비용 2배에서도 누적 R 양수', evidence.doubleCostCumulativeR > 0],
     ['두 개 이상의 독립 구간에서 양수', evidence.positiveWindows >= 2],
   ];
   return {
-    qualified: checks.every(([, passed]) => passed),
+    qualified:
+      evidence.eligible === true && checks.every(([, passed]) => passed),
     reasons: checks.filter(([, passed]) => !passed).map(([label]) => label),
   };
 }
@@ -50,6 +73,7 @@ export function routeTradeDecision({
   assessment,
   risk = null,
   strategyEvidence = null,
+  configurationKey = null,
   eventRisk = null,
   operational = {},
   now = Date.now(),
@@ -69,9 +93,11 @@ export function routeTradeDecision({
   if (operational.unpricedBook)
     hardBlocks.push('보유 종목의 최신 평가가격을 확인할 수 없습니다.');
   if (eventRisk?.status === 'blocked')
-    hardBlocks.push(...(eventRisk.reasons?.length
-      ? eventRisk.reasons
-      : ['중대 뉴스·공시 위험이 확인됐습니다.']));
+    hardBlocks.push(
+      ...(eventRisk.reasons?.length
+        ? eventRisk.reasons
+        : ['중대 뉴스·공시 위험이 확인됐습니다.']),
+    );
 
   const checks = assessment?.checks ?? [];
   const passedChecks = checks.filter((item) => item.passed).length;
@@ -112,8 +138,10 @@ export function routeTradeDecision({
       (risk?.cost?.multiple <= 1.5 ? 3 : 0),
     15,
     [
-      !(averageValue >= liquidityMinimum) && '평균 거래대금 기준을 확인하지 못했습니다.',
-      !(instrument?.availableQuantity > 0) && '관측 거래량으로 체결 가능 수량을 확인하지 못했습니다.',
+      !(averageValue >= liquidityMinimum) &&
+        '평균 거래대금 기준을 확인하지 못했습니다.',
+      !(instrument?.availableQuantity > 0) &&
+        '관측 거래량으로 체결 가능 수량을 확인하지 못했습니다.',
       risk?.cost?.multiple > 1.5 && '예상 불리한 체결가격이 기준보다 큽니다.',
     ],
   );
@@ -127,7 +155,9 @@ export function routeTradeDecision({
     20,
     [
       !risk && '현재 계좌 기준 주문 위험 계획이 없습니다.',
-      risk && !(risk.maxQuantity > 0) && '위험 예산으로 주문 가능한 수량이 없습니다.',
+      risk &&
+        !(risk.maxQuantity > 0) &&
+        '위험 예산으로 주문 가능한 수량이 없습니다.',
     ],
   );
   const eventStatus = eventRisk?.status ?? 'unknown';
@@ -140,7 +170,10 @@ export function routeTradeDecision({
       ? eventRisk.reasons
       : ['뉴스·공시가 아직 거래 차단 규칙과 연결되지 않았습니다.'],
   );
-  const qualification = strategyQualification(strategyEvidence);
+  const qualification = strategyQualification(
+    strategyEvidence,
+    configurationKey,
+  );
   const validation = component(
     'validation',
     '전략 검증',
@@ -170,6 +203,7 @@ export function routeTradeDecision({
     score,
     scoreMeaning: '자동매매 적합도이며 예상 승률이 아닙니다.',
     policyVersion: DECISION_POLICY_VERSION,
+    configurationKey,
     evaluatedAt: new Date(now).toISOString(),
     expiresAt: new Date(now + 5 * 60_000).toISOString(),
     strategyId: assessment?.strategyId ?? null,
@@ -178,12 +212,16 @@ export function routeTradeDecision({
     components,
     plan: risk
       ? {
-          entryPrice: instrument.price,
+          entryPrice: risk.entryPrice,
+          triggerPrice: risk.structureLevel,
           stopPrice: risk.stopPrice,
+          invalidationPrice: risk.stopPrice,
           targetPrice: risk.targetPrice,
+          initialRisk: risk.initialRisk,
           maxQuantity: risk.maxQuantity,
           riskBudget: risk.riskBudget,
           stopDistancePct: risk.stopDistancePct,
+          cost: risk.cost,
         }
       : null,
     shadow: true,

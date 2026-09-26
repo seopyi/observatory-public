@@ -63,7 +63,9 @@ export function TradingCharts({ data }: { data: TradingSnapshot | null }) {
   const recommendation = data?.recommendations?.find(
     (item) =>
       item.symbol === instrument?.symbol &&
-      ['pending', 'held', 'approved_pending_revalidation'].includes(item.status),
+      ['pending', 'held', 'approved_pending_revalidation'].includes(
+        item.status,
+      ),
   );
   return (
     <section className="trading-panel trading-market-panel">
@@ -223,12 +225,27 @@ export function TradingCharts({ data }: { data: TradingSnapshot | null }) {
                         fontSize: 11,
                       }}
                     />
+                    {recommendation.plan.triggerPrice && (
+                      <ReferenceLine
+                        y={recommendation.plan.triggerPrice}
+                        stroke="#9aa8ff"
+                        strokeDasharray="2 5"
+                        label={{
+                          value: '진입 기준',
+                          fill: '#9aa8ff',
+                          fontSize: 11,
+                        }}
+                      />
+                    )}
                     <ReferenceLine
-                      y={recommendation.plan.stopPrice}
+                      y={
+                        recommendation.plan.invalidationPrice ??
+                        recommendation.plan.stopPrice
+                      }
                       stroke="#f58c8c"
                       strokeDasharray="4 4"
                       label={{
-                        value: '추천 손절',
+                        value: '손절·무효화',
                         fill: '#f58c8c',
                         fontSize: 11,
                       }}

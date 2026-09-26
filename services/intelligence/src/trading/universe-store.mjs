@@ -222,7 +222,10 @@ export async function searchUniverse(pool, params) {
   };
 }
 
-// Position monitoring survives candidate-list changes, across all comparison accounts.
+// Position, pending-order and open hybrid-outcome monitoring survives candidate
+// rotation. A recommendation must keep receiving future bars even after it is no
+// longer an entry candidate, otherwise its shadow result would be selectively
+// missing exactly when the setup weakens.
 export function assetsForCollection(universe, state, now = Date.now()) {
   const fresh =
     universe && now - Date.parse(universe.checkedAt) <= 2 * UNIVERSE_REFRESH_MS;
@@ -246,6 +249,30 @@ export function assetsForCollection(universe, state, now = Date.now()) {
           selectionReason: '기존 보유·대기 주문 추적',
         });
     }
+  }
+  const hybridRows = [
+    ...(state.hybridExperiment?.recommendations ?? state.recommendations ?? []),
+    ...(state.hybridExperiment?.autoPaperTrades ?? []),
+  ];
+  for (const recommendation of hybridRows) {
+    if (
+      recommendation.outcome?.status !== 'open' &&
+      recommendation.status !== 'awaiting_entry'
+    )
+      continue;
+    if (assets.has(recommendation.symbol)) continue;
+    const metadata =
+      listed.get(recommendation.symbol) ??
+      state.instruments?.find((item) => item.symbol === recommendation.symbol);
+    if (metadata)
+      assets.set(recommendation.symbol, {
+        ...metadata,
+        entryUniverseAllowed: false,
+        selectionReason:
+          recommendation.route === 'AUTO_PAPER'
+            ? '자동 모의매매 진입·결과 추적'
+            : '하이브리드 추천 사후 결과 추적',
+      });
   }
   return [...assets.values()];
 }

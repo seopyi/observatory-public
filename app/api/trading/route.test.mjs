@@ -77,6 +77,31 @@ test('POST forwards the command once without sending a read validator', async (t
   assert.equal(fetchMock.mock.callCount(), 1);
 });
 
+test('POST preserves review decision fields byte-for-byte', async (t) => {
+  const command = JSON.stringify({
+    action: 'review',
+    requestId: '123e4567-e89b-42d3-a456-426614174000',
+    recommendationId: 'market:recommendation:TEST:2026-09-26:breakout',
+    verdict: 'hold',
+    note: '분봉 추가 확인',
+  });
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    assert.equal(options.body, command);
+    return Response.json({ recommendations: [] });
+  });
+  const response = await POST(
+    new Request('http://localhost:3000/api/trading', {
+      method: 'POST',
+      headers: {
+        origin: 'http://localhost:3000',
+        'content-type': 'application/json',
+      },
+      body: command,
+    }),
+  );
+  assert.equal(response.status, 200);
+});
+
 test('invalid commands never reach the backend', async (t) => {
   const fetchMock = t.mock.method(globalThis, 'fetch', () => {
     throw new Error('must not call backend');

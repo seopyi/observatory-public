@@ -31,10 +31,7 @@ test('intraday parser keeps only completed, valid regular-session minutes', () =
 
 test('five-minute aggregation requires every minute and preserves OHLCV', () => {
   const bars = parseIntradayBars(quote(), regular, start + 6 * 60_000);
-  const five = aggregateFiveMinuteBars(
-    bars,
-    new Date(start).toISOString(),
-  );
+  const five = aggregateFiveMinuteBars(bars, new Date(start).toISOString());
   assert.deepEqual(five, [
     {
       at: new Date(start).toISOString(),
@@ -56,8 +53,5 @@ test('invalid OHLC and negative volume are rejected rather than repaired', () =>
   const payload = quote(2);
   payload.indicators.quote[0].high[0] = 98;
   payload.indicators.quote[0].volume[1] = -1;
-  assert.deepEqual(
-    parseIntradayBars(payload, regular, start + 3 * 60_000),
-    [],
-  );
+  assert.deepEqual(parseIntradayBars(payload, regular, start + 3 * 60_000), []);
 });

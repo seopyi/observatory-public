@@ -479,10 +479,7 @@ export function TradingDashboard() {
     const timer = window.setTimeout(() => setCheckedAt(Date.now()), remaining);
     return () => window.clearTimeout(timer);
   }, [data?.marketData?.checkedAt]);
-  const act = async (
-    action: string,
-    detail: Record<string, string> = {},
-  ) => {
+  const act = async (action: string, detail: Record<string, string> = {}) => {
     if (actionPending.current) return;
     actionPending.current = true;
     cancelPoll.current();
@@ -538,6 +535,7 @@ export function TradingDashboard() {
     !!data?.marketData?.checkedAt &&
     checkedAt - Date.parse(data.marketData.checkedAt) > 150_000;
   const recommendations = data?.recommendations ?? [];
+  const autoPaperTrades = data?.autoPaperTrades ?? [];
   const visibleRecommendations = [
     ...recommendations.filter((item) =>
       ['pending', 'held', 'approved_pending_revalidation'].includes(
@@ -741,6 +739,12 @@ export function TradingDashboard() {
           {data?.marketData?.provider ?? '공급자 연결 중'} · 화면 약 3초 / 시세
           약 {data?.marketData?.intervalSeconds ?? 60}초 간격
         </span>
+        <span>
+          실제 주문 꺼짐 · 증권사 paper{' '}
+          {data?.brokerPaperSafety?.submissionReady
+            ? '제출 준비'
+            : '연결 준비 전'}
+        </span>
         <button
           aria-label={refreshing ? '상태 새로고침 중' : '상태 새로고침'}
           disabled={refreshing || busy}
@@ -756,7 +760,7 @@ export function TradingDashboard() {
         </div>
       )}
       {data?.outages?.[0] && (
-        <div className="trading-warning" role="status">
+        <output className="trading-warning">
           최근 중단: {datedTime(data.outages[0].from)} ~{' '}
           {datedTime(data.outages[0].to)} (
           {outageLength(data.outages[0].minutes)}) 동안 시세가 들어오지
@@ -771,7 +775,7 @@ export function TradingDashboard() {
               {outageLength(data.uptime.downtimeMinutes)}.
             </>
           )}
-        </div>
+        </output>
       )}
       {error && (
         <div className="trading-error" role="alert">
@@ -1030,13 +1034,107 @@ export function TradingDashboard() {
                 ['pending', 'held'].includes(item.status),
               ).length
             }
-            건
-            {' · '}공시{' '}
-            {data?.eventCoverage?.status === 'connected'
-              ? '연결'
-              : '확인 필요'}
+            건{' · '}공시{' '}
+            {data?.eventCoverage?.status === 'connected' ? '연결' : '확인 필요'}
           </span>
         </div>
+        {data?.recommendationPerformance && (
+          <div className="trading-recommendation-performance">
+            <span>
+              종료 표본 <b>{data.recommendationPerformance.count}건</b>
+            </span>
+            <span>
+              평균{' '}
+              <b>
+                {data.recommendationPerformance.averageR == null
+                  ? '표본 대기'
+                  : `${data.recommendationPerformance.averageR.toFixed(2)}R`}
+              </b>
+            </span>
+            <span>
+              손익비{' '}
+              <b>
+                {data.recommendationPerformance.count === 0
+                  ? '표본 대기'
+                  : typeof data.recommendationPerformance.profitFactor ===
+                        'number' &&
+                      Number.isFinite(
+                        data.recommendationPerformance.profitFactor,
+                      )
+                    ? data.recommendationPerformance.profitFactor.toFixed(2)
+                    : '손실 0'}
+              </b>
+            </span>
+            <span>
+              추적 중 <b>{data.recommendationPerformance.open}건</b>
+            </span>
+            <span>
+              최대 낙폭{' '}
+              <b>{data.recommendationPerformance.maxDrawdownR.toFixed(2)}R</b>
+            </span>
+            <span>
+              비용 2배 누적{' '}
+              <b>
+                {data.recommendationPerformance.doubleCostTotalR.toFixed(2)}R
+              </b>
+            </span>
+            <p>{data.recommendationPerformance.claim}</p>
+          </div>
+        )}
+        {data?.autoPaperPerformance && (
+          <div className="trading-auto-paper-summary">
+            <div>
+              <h3>승격 후 자동 모의매매</h3>
+              <p>
+                검증 기준을 모두 통과한 전략만 다음 완성 분봉에서 다시 확인한 뒤
+                별도 원장에 가상 체결합니다. 증권사 주문과 기존 계좌 잔액은
+                바뀌지 않습니다.
+              </p>
+            </div>
+            <div className="trading-recommendation-performance">
+              <span>
+                진입 대기 <b>{data.autoPaperPerformance.awaitingEntry}건</b>
+              </span>
+              <span>
+                보유 추적 <b>{data.autoPaperPerformance.open}건</b>
+              </span>
+              <span>
+                종료 표본 <b>{data.autoPaperPerformance.count}건</b>
+              </span>
+              <span>
+                평균{' '}
+                <b>
+                  {data.autoPaperPerformance.averageR == null
+                    ? '표본 대기'
+                    : `${data.autoPaperPerformance.averageR.toFixed(2)}R`}
+                </b>
+              </span>
+              <span>
+                최대 낙폭{' '}
+                <b>{data.autoPaperPerformance.maxDrawdownR.toFixed(2)}R</b>
+              </span>
+              <p>{data.autoPaperPerformance.claim}</p>
+            </div>
+            {!!autoPaperTrades.length && (
+              <ul className="trading-auto-paper-list">
+                {autoPaperTrades.slice(0, 3).map((trade) => (
+                  <li key={trade.id}>
+                    <b>{trade.name}</b> ·{' '}
+                    {trade.status === 'awaiting_entry'
+                      ? '다음 분봉 재검증 대기'
+                      : trade.status === 'open'
+                        ? `${trade.quantity}주 가상 체결 · 결과 추적 중`
+                        : trade.status === 'closed'
+                          ? `${trade.outcome?.exitKind ?? '종료'} · ${trade.outcome?.r?.toFixed(2) ?? '—'}R`
+                          : trade.status === 'ambiguous'
+                            ? '분봉 내 순서 불명 · 통계 제외'
+                            : (trade.closeReason ?? '진입 취소')}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
         <div className="trading-recommendation-grid">
           {visibleRecommendations.map((recommendation) => (
             <article
@@ -1080,8 +1178,7 @@ export function TradingDashboard() {
                   </b>
                 </span>
                 <span>
-                  최대{' '}
-                  <b>{recommendation.plan?.maxQuantity ?? 0}주</b>
+                  최대 <b>{recommendation.plan?.maxQuantity ?? 0}주</b>
                 </span>
               </div>
               <p className="trading-muted">
@@ -1089,11 +1186,22 @@ export function TradingDashboard() {
                   ? `추천 유효 ${datedTime(recommendation.expiresAt)}까지`
                   : recommendation.status === 'held'
                     ? '사용자 확인 보류'
-                    : recommendation.status ===
-                        'approved_pending_revalidation'
+                    : recommendation.status === 'approved_pending_revalidation'
                       ? '승인 기록 · 다음 새 시세 재검증 대기'
-                      : recommendation.closeReason ?? '검토 기록 완료'}
+                      : (recommendation.closeReason ?? '검토 기록 완료')}
               </p>
+              {recommendation.outcome && (
+                <p className="trading-muted">
+                  사후 추적:{' '}
+                  {recommendation.outcome.status === 'open'
+                    ? `${recommendation.outcome.observedBars ?? 0}개 분봉 관찰 중`
+                    : recommendation.outcome.status === 'ambiguous'
+                      ? '같은 분봉에서 손절·목표가 함께 닿아 통계 제외'
+                      : `${recommendation.outcome.exitKind ?? '종료'} · ${
+                          recommendation.outcome.r?.toFixed(2) ?? '—'
+                        }R`}
+                </p>
+              )}
               <details className="trading-evidence">
                 <summary>자동으로 보내지 않은 이유</summary>
                 <ul>
@@ -1156,8 +1264,9 @@ export function TradingDashboard() {
           )}
         </div>
         <p className="trading-results-note">
-          현재는 shadow 기록 단계입니다. 사용자의 승인·보류·거절이 기존
-          모의계좌 주문이나 실제 주문을 만들지 않습니다.
+          직접 확인 추천과 자동 모의매매는 모두 분리된 shadow 원장에만
+          기록됩니다. 사용자의 승인·보류·거절도 기존 모의계좌 주문이나 실제
+          주문을 만들지 않습니다.
         </p>
       </section>
       <section className="trading-panel trading-market-panel">
@@ -1360,7 +1469,11 @@ export function TradingDashboard() {
                         {instrument.eventRisk.officialItems.map((item) => (
                           <p key={item.id}>
                             {item.url ? (
-                              <a href={item.url} target="_blank" rel="noreferrer">
+                              <a
+                                href={item.url}
+                                target="_blank"
+                                rel="noreferrer"
+                              >
                                 {item.title} ↗
                               </a>
                             ) : (
@@ -1382,8 +1495,8 @@ export function TradingDashboard() {
                       관련 실제 뉴스·공시 {instrument.relatedNews.length}건
                     </summary>
                     <p>
-                      공식 공시의 중대 위험만 차단에 사용합니다. 일반 뉴스와 긍정
-                      공시는 매수 가중치에 사용하지 않습니다.
+                      공식 공시의 중대 위험만 차단에 사용합니다. 일반 뉴스와
+                      긍정 공시는 매수 가중치에 사용하지 않습니다.
                     </p>
                     {instrument.relatedNews.map((news) => (
                       <p key={news.id}>
@@ -1644,7 +1757,7 @@ export function TradingDashboard() {
           <section className="trading-panel">
             <div className="trading-panel-heading">
               <div>
-                <h2>실제 뉴스 관찰</h2>
+                <h2>실제 뉴스·공시 관찰</h2>
                 <p>
                   {data?.collector.connected
                     ? '관측소 수집기에 연결됨'
@@ -1655,8 +1768,9 @@ export function TradingDashboard() {
             </div>
             <div className="trading-live-news">
               <p className="trading-source-note">
-                실제 뉴스는 참고용입니다. 현재 매매 판단에는 가격·거래량만
-                사용하며 뉴스 의미 분석이나 LLM은 연결하지 않았습니다.
+                일반 뉴스는 참고용이며 매수 점수를 올리지 않습니다. 공식
+                OpenDART의 중대 공시만 차단에 사용하고, 실적 예상치·긍정
+                기사·LLM 해석은 아직 주문 근거로 사용하지 않습니다.
               </p>
               {data?.collector.items.slice(0, 4).map((item) => (
                 <article key={item.id}>

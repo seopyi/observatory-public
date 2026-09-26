@@ -1,5 +1,13 @@
+import { ensureHybridLedger } from './hybrid-ledger.mjs';
+import {
+  forwardAssignment,
+  strategyConfigurationKey,
+} from './validation-policy.mjs';
+
 const ACTIVE = new Set(['pending', 'held', 'approved_pending_revalidation']);
 const VERDICTS = new Set(['approve', 'reject', 'hold']);
+const routeConfigurationKey = (state, route) =>
+  route.configurationKey ?? strategyConfigurationKey(state.config);
 
 const recommendationId = (state, instrument, route) =>
   [
@@ -9,22 +17,23 @@ const recommendationId = (state, instrument, route) =>
     instrument.sessionDate ?? 'unknown-session',
     route.strategyId ?? 'no-strategy',
     route.policyVersion,
+    routeConfigurationKey(state, route),
   ].join(':');
 
-const signalKey = (instrument, route) =>
+const signalKey = (state, instrument, route) =>
   [
     instrument.symbol,
     instrument.sessionDate ?? 'unknown-session',
     route.strategyId ?? 'no-strategy',
     route.policyVersion,
+    routeConfigurationKey(state, route),
   ].join(':');
 
 export function syncRecommendations(state, instruments, now = Date.now()) {
-  state.recommendations ??= [];
-  state.recommendationActions ??= [];
+  const ledger = ensureHybridLedger(state);
   const current = new Map(instruments.map((item) => [item.symbol, item]));
 
-  for (const recommendation of state.recommendations) {
+  for (const recommendation of ledger.recommendations) {
     if (!ACTIVE.has(recommendation.status)) continue;
     const instrument = current.get(recommendation.symbol);
     const route = instrument?.assessment?.decisionRoute;
@@ -37,7 +46,10 @@ export function syncRecommendations(state, instruments, now = Date.now()) {
     if (
       !instrument ||
       route?.route !== 'REVIEW' ||
-      route.strategyId !== recommendation.strategyId
+      route.strategyId !== recommendation.strategyId ||
+      route.policyVersion !== recommendation.policyVersion ||
+      routeConfigurationKey(state, route) !==
+        recommendation.evaluation?.configurationKey
     ) {
       recommendation.status = 'invalidated';
       recommendation.closedAt = new Date(now).toISOString();
@@ -62,15 +74,15 @@ export function syncRecommendations(state, instruments, now = Date.now()) {
   }
 
   const knownSignals = new Set(
-    state.recommendations.map((item) => item.signalKey),
+    ledger.recommendations.map((item) => item.signalKey),
   );
   for (const instrument of instruments) {
     const route = instrument.assessment?.decisionRoute;
     if (route?.route !== 'REVIEW') continue;
-    const key = signalKey(instrument, route);
+    const key = signalKey(state, instrument, route);
     if (knownSignals.has(key)) continue;
     knownSignals.add(key);
-    state.recommendations.unshift({
+    ledger.recommendations.unshift({
       id: recommendationId(state, instrument, route),
       signalKey: key,
       symbol: instrument.symbol,
@@ -78,6 +90,20 @@ export function syncRecommendations(state, instruments, now = Date.now()) {
       currency: instrument.currency,
       market: instrument.market,
       strategyId: route.strategyId,
+      regimeCode: instrument.assessment?.regime?.code ?? 'UNKNOWN',
+      scoreBucket:
+        route.score >= 90
+          ? '90-100'
+          : route.score >= 80
+            ? '80-89'
+            : route.score >= 70
+              ? '70-79'
+              : '0-69',
+      evaluation: forwardAssignment(
+        now,
+        route.policyVersion,
+        routeConfigurationKey(state, route),
+      ),
       setup: instrument.assessment.setup ?? '진입 조건 충족',
       status: 'pending',
       score: route.score,
@@ -90,20 +116,45 @@ export function syncRecommendations(state, instruments, now = Date.now()) {
       marketAt: instrument.at,
       price: instrument.price,
       plan: route.plan,
+      outcome: route.plan?.initialRisk
+        ? {
+            status: 'open',
+            plan: route.plan,
+            maxHoldingAt: new Date(
+              now + (state.config?.maxHoldingDays ?? 10) * 86_400_000,
+            ).toISOString(),
+            lastBarAt: null,
+            maxFavorableR: 0,
+            maxAdverseR: 0,
+            observedBars: 0,
+          }
+        : null,
       reasons: route.reviewReasons,
       policyVersion: route.policyVersion,
       shadow: true,
     });
   }
-  state.recommendations = state.recommendations.slice(0, 200);
-  state.recommendationActions = state.recommendationActions.slice(0, 500);
+  const indispensable = ledger.recommendations.filter(
+    (item) => ACTIVE.has(item.status) || item.outcome?.status === 'open',
+  );
+  const retainedIds = new Set(indispensable.map((item) => item.id));
+  const history = ledger.recommendations.filter(
+    (item) => !retainedIds.has(item.id),
+  );
+  ledger.recommendations = [
+    ...indispensable,
+    ...history.slice(0, Math.max(0, 2_000 - indispensable.length)),
+  ];
+  ledger.actions = ledger.actions.slice(0, 5_000);
+  ledger.updatedAt = new Date(now).toISOString();
   return state;
 }
 
 export function decideRecommendation(state, command, now = Date.now()) {
   if (!VERDICTS.has(command.verdict))
     throw new Error('승인·보류·거절 중 하나를 선택해 주세요.');
-  const recommendation = (state.recommendations ?? []).find(
+  const ledger = ensureHybridLedger(state);
+  const recommendation = ledger.recommendations.find(
     (item) => item.id === command.recommendationId,
   );
   if (!recommendation) throw new Error('추천 기록을 찾을 수 없습니다.');
@@ -112,7 +163,8 @@ export function decideRecommendation(state, command, now = Date.now()) {
   if (Date.parse(recommendation.expiresAt) <= now) {
     recommendation.status = 'expired';
     recommendation.closedAt = new Date(now).toISOString();
-    recommendation.closeReason = '추천 유효시간이 지나 선택을 적용하지 않았습니다.';
+    recommendation.closeReason =
+      '추천 유효시간이 지나 선택을 적용하지 않았습니다.';
     return recommendation;
   }
   if (command.verdict === 'approve') {
@@ -137,6 +189,7 @@ export function decideRecommendation(state, command, now = Date.now()) {
         ? 'rejected'
         : 'held';
   recommendation.decidedAt = at;
+  recommendation.userVerdict = command.verdict;
   recommendation.note = command.note ?? null;
   if (command.verdict === 'approve') {
     recommendation.approvedMarketAt = recommendation.marketAt;
@@ -148,8 +201,7 @@ export function decideRecommendation(state, command, now = Date.now()) {
   } else {
     recommendation.closeReason = '사용자가 추천을 보류했습니다.';
   }
-  state.recommendationActions ??= [];
-  state.recommendationActions.unshift({
+  ledger.actions.unshift({
     id: command.requestId,
     recommendationId: recommendation.id,
     verdict: command.verdict,
@@ -157,5 +209,6 @@ export function decideRecommendation(state, command, now = Date.now()) {
     at,
     shadow: true,
   });
+  ledger.updatedAt = at;
   return recommendation;
 }
