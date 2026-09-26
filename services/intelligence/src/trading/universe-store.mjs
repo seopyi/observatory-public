@@ -63,7 +63,8 @@ export async function readUniverse(pool) {
 export function listingSessionDate(checkedAt, currency) {
   const instant =
     typeof checkedAt === 'number' ? checkedAt : Date.parse(String(checkedAt));
-  if (!Number.isFinite(instant) || !['KRW', 'USD'].includes(currency)) return null;
+  if (!Number.isFinite(instant) || !['KRW', 'USD'].includes(currency))
+    return null;
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: currency === 'KRW' ? 'Asia/Seoul' : 'America/New_York',
     year: 'numeric',

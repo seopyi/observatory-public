@@ -1,4 +1,8 @@
-import { marketFeatures, classifyRegime } from './features.mjs';
+import {
+  marketFeatures,
+  classifyRegime,
+  withCrossSectionRanks,
+} from './features.mjs';
 import { BENCHMARKS } from './market-data.mjs';
 import { krxPriceLimits } from './price-limits.mjs';
 import {
@@ -11,6 +15,7 @@ import {
   SWING_CONFIG,
   validateMarketConfig,
 } from './market-engine.mjs';
+import { reconstructKrxUniverse } from './krx-universe.mjs';
 import { reconstructUniverse } from './backtest-universe.mjs';
 import { readSymbolRegistry, readSessionDates } from './history-store.mjs';
 import {
@@ -335,11 +340,12 @@ export async function loadBars(
   if (!spec) throw new Error(`알 수 없는 일봉 자료원: ${source}`);
   const rows = (
     await pool.query(
-      `SELECT symbol, session_date::text AS date,
-              ${spec.table === 'krx_daily_bars' ? 'adjusted_open AS open, adjusted_high AS high, adjusted_low AS low, close' : 'open, high, low, close'},
-              ${spec.close} AS adjusted_close,
-              ${spec.table === 'krx_daily_bars' ? 'adjusted_volume AS volume' : 'volume'},
-              trading_value
+      // Every source returns the SAME shape: prices as traded, plus the single
+      // adjusted close. marketFeatures derives its own factor from those two and
+      // applies it to the high and the low, so handing it pre-adjusted highs
+      // would apply the factor twice and quietly shrink every range and ATR.
+      `SELECT symbol, session_date::text AS date, open, high, low, close,
+              ${spec.close} AS adjusted_close, volume, trading_value
        FROM ${spec.table}
        WHERE symbol = ANY($1)
          AND session_date <= $2
@@ -382,9 +388,18 @@ const benchmarkRegistry = new Map(
  */
 export async function runBacktest(
   pool,
-  { from, to, config = null, strategy, onSession = () => {} } = {},
+  {
+    from,
+    to,
+    config = null,
+    strategy,
+    source = 'provider',
+    onSession = () => {},
+  } = {},
 ) {
-  const sessions = await readSessionDates(pool, { from, to });
+  const spec = BAR_SOURCES[source];
+  if (!spec) throw new Error(`알 수 없는 일봉 자료원: ${source}`);
+  const sessions = await readSessionDates(pool, { from, to, source });
   if (sessions.length < 2)
     throw new Error('재생할 수 있는 확정 일봉 날짜가 2일 미만입니다.');
   const opened = openClock(sessions[0]) - 60_000;
@@ -455,12 +470,16 @@ export async function runBacktest(
   for (let index = 0; index < sessions.length; index += 1) {
     const sessionDate = sessions[index];
     const nextSessionDate = sessions[index + 1] ?? sessionDate;
-    const universe = await reconstructUniverse(pool, sessionDate);
+    const universe =
+      source === 'krx'
+        ? await reconstructKrxUniverse(pool, sessionDate)
+        : await reconstructUniverse(pool, sessionDate);
     for (const line of universe.limitations) limitations.add(line);
     const symbols = trackedSymbols(universe.candidates, state);
     const registry = await readSymbolRegistry(pool, symbols);
     const barsBySymbol = await loadBars(pool, symbols, {
       upTo: nextSessionDate,
+      source,
     });
     for (const { now, frame } of buildSessionFrames({
       sessionDate,
@@ -469,6 +488,10 @@ export async function runBacktest(
       benchmarkMeta: benchmarkRegistry,
     })) {
       if (!frame.instruments.length) continue;
+      // Where each name stands against the rest of the day's market. The
+      // cross-sectional candidates read this; computing it here is the only
+      // place the whole session is in hand at once.
+      frame.instruments = withCrossSectionRanks(frame.instruments);
       state = updateMarketState(state, frame, now);
       collectOrders();
     }

@@ -277,3 +277,59 @@ export function returnCorrelation(barsA, barsB, minimumDays = 40) {
   if (!(spread > 0)) return null;
   return Math.max(-1, Math.min(1, covariance / spread));
 }
+
+/**
+ * Where each instrument sits against the rest of the market on the same day.
+ *
+ * The factor literature is cross-sectional. Jegadeesh & Titman sort past winners
+ * against past losers; they do not ask whether a return was above zero. A rule
+ * written as "12-month return > 0" is a different strategy from "top decile of
+ * 12-month return": in a rising market the first buys almost everything and in a
+ * falling one it buys nothing, while the second always holds the same count and
+ * is neutral to the market's own level. Scoring the absolute form and reporting
+ * it as the published factor would be testing something nobody published.
+ *
+ * Ranks are fractional, 0 for the lowest value and 1 for the highest, computed
+ * over the instruments that have the measure at all. Ties share the midpoint, so
+ * a day where half the market is flat does not hand an arbitrary edge to whoever
+ * sorted first.
+ */
+export const RANKED_FEATURES = Object.freeze([
+  'momentum12m1',
+  'high252Position',
+  'reversal1m',
+  'realizedVol60',
+]);
+
+export function crossSectionRanks(instruments, keys = RANKED_FEATURES) {
+  const ranks = new Map(instruments.map((item) => [item.symbol, {}]));
+  for (const key of keys) {
+    const scored = instruments
+      .filter((item) => Number.isFinite(item.features?.[key]))
+      .map((item) => ({ symbol: item.symbol, value: item.features[key] }))
+      .sort((a, b) => a.value - b.value);
+    if (scored.length < 2) continue;
+    let i = 0;
+    while (i < scored.length) {
+      let j = i;
+      while (j + 1 < scored.length && scored[j + 1].value === scored[i].value)
+        j += 1;
+      // Everyone in a tie gets the midpoint of the block they occupy.
+      const rank = (i + j) / 2 / (scored.length - 1);
+      for (let k = i; k <= j; k += 1) ranks.get(scored[k].symbol)[key] = rank;
+      i = j + 1;
+    }
+  }
+  return ranks;
+}
+
+/** Attach the day's ranks to each instrument, leaving everything else alone. */
+export function withCrossSectionRanks(instruments, keys = RANKED_FEATURES) {
+  const ranks = crossSectionRanks(instruments, keys);
+  return instruments.map((item) => ({
+    ...item,
+    features: item.features
+      ? { ...item.features, ranks: ranks.get(item.symbol) ?? {} }
+      : item.features,
+  }));
+}

@@ -6,6 +6,7 @@
  *   node backtest.mjs --from 2024-01-01 --to 2024-12-31 --partial 0 --trail-r 0
  *   node backtest.mjs --from 2024-01-01 --to 2024-12-31 --sideways 0.5
  *   node backtest.mjs --strategy swing-position --signals 4 --structure-exit 0
+ *   node backtest.mjs --source krx --strategy c3-reversal-1m   거래소 자료, 한국 전용
  *   node backtest.mjs --from 2025-01-02 --to 2026-09-17 --fee 10 --slippage 30
  *   node backtest.mjs --krw-fee 1.5 --usd-fee 10 --sell-tax 15   broker rates
  *
@@ -202,6 +203,7 @@ try {
     to: text('--to'),
     config: settings,
     strategy,
+    source: text('--source', 'provider'),
     onSession: (event) => {
       if (stopping) throw new Error('중단 요청으로 재생을 멈췄습니다.');
       if (event.index - lastLogged < 20 && event.index !== event.total - 1)

@@ -123,3 +123,135 @@ test('the router cannot pick a research candidate on its own', async () => {
   // ...but the router only ever selects from the live pair.
   assert.ok(result.strategyId === null || !ids.has(result.strategyId));
 });
+
+test('ranks are fractional, tie at the midpoint, and skip instruments without the measure', async () => {
+  const { crossSectionRanks, withCrossSectionRanks } =
+    await import('../src/trading/features.mjs');
+  const mk = (symbol, value) => ({ symbol, features: { momentum12m1: value } });
+  const ranks = crossSectionRanks(
+    [mk('A', 10), mk('B', 20), mk('C', 30), mk('D', 20), mk('E', null)],
+    ['momentum12m1'],
+  );
+  assert.equal(ranks.get('A').momentum12m1, 0);
+  assert.equal(ranks.get('C').momentum12m1, 1);
+  // A tie shares the midpoint rather than being decided by sort order.
+  assert.equal(ranks.get('B').momentum12m1, ranks.get('D').momentum12m1);
+  assert.equal(ranks.get('B').momentum12m1, 0.5);
+  assert.equal(ranks.get('E').momentum12m1, undefined);
+
+  // A single instrument has no cross-section, so it gets no rank at all rather
+  // than a fabricated 0 or 1.
+  assert.deepEqual(
+    crossSectionRanks([mk('A', 10)], ['momentum12m1']).get('A'),
+    {},
+  );
+
+  const attached = withCrossSectionRanks([mk('A', 10), mk('B', 20)]);
+  assert.equal(attached[1].features.ranks.momentum12m1, 1);
+  assert.equal(attached[1].features.momentum12m1, 20);
+});
+
+test('a candidate without a rank fails closed instead of falling back to a threshold', async () => {
+  const { strategyAssessment } = await import('../src/trading/strategies.mjs');
+  const bars = Array.from({ length: 300 }, (_, i) => {
+    const close = 1000 * 1.002 ** i;
+    return {
+      date: '2024-01-02',
+      open: close,
+      high: close * 1.01,
+      low: close * 0.99,
+      close,
+      adjustedClose: close,
+      volume: 1_000_000,
+      tradingValue: close * 1_000_000,
+    };
+  });
+  const features = marketFeatures(bars, bars.at(-1).close);
+  const benchmark = {
+    symbol: '^KS11',
+    state: 'ready',
+    price: 2600,
+    features: {
+      ...features,
+      sma20: 2500,
+      sma60: 2400,
+      sma200: 2300,
+      return20: 1,
+    },
+  };
+  const base = {
+    symbol: 'TEST.KS',
+    currency: 'KRW',
+    price: bars.at(-1).close,
+    benchmark: '^KS11',
+    indicators: { sma20: features.sma20, volumeRatio: 2 },
+  };
+
+  // A strongly rising series: the absolute form would pass, the ranked form
+  // cannot, because no cross-section was supplied.
+  assert.ok(features.momentum12m1 > 0);
+  const unranked = strategyAssessment(
+    { ...base, features },
+    {},
+    [benchmark],
+    Date.now(),
+  );
+  const c1 = unranked.candidates.find((c) => c.id === 'c1-momentum-12-1');
+  assert.equal(c1.eligible, false);
+  assert.ok(c1.checks.some((c) => !c.passed && c.value === '순위 없음'));
+
+  // Given a top-quintile rank, the same instrument clears that check.
+  const ranked = strategyAssessment(
+    { ...base, features: { ...features, ranks: { momentum12m1: 0.95 } } },
+    {},
+    [benchmark],
+    Date.now(),
+  );
+  const c1Ranked = ranked.candidates.find((c) => c.id === 'c1-momentum-12-1');
+  assert.ok(
+    c1Ranked.checks.find((c) => c.label.includes('12-1 모멘텀')).passed,
+  );
+});
+
+test('inverse-volatility sizing is what separates C5 from C1', async () => {
+  const { planRisk } = await import('../src/trading/strategies.mjs');
+  const instrument = {
+    symbol: 'TEST.KS',
+    currency: 'KRW',
+    price: 10_000,
+    features: { atr14: 300, realizedVol60: 15, averageTradingValue20: 5e9 },
+  };
+  const assessment = {
+    strategyId: 'c5-vol-scaled',
+    regime: { code: 'TREND_UP' },
+  };
+  const config = {
+    atrStopMultiple: 2,
+    riskPerTradePct: 0.35,
+    maxPortfolioRiskPct: 1.2,
+    rewardRiskMultiple: 2,
+    feeBps: 1.5,
+    slippageBps: 15,
+    sellTaxBps: 15,
+  };
+  const plain = planRisk(instrument, assessment, config, 10_000_000);
+  const scaled = planRisk(
+    instrument,
+    assessment,
+    { ...config, volatilityScaled: 1, volatilityTarget: 30 },
+    10_000_000,
+  );
+  assert.equal(plain.volatilityRiskMultiple, 1);
+  // Half the target volatility, so twice the budget - up to the cap.
+  assert.equal(scaled.volatilityRiskMultiple, 2);
+  assert.ok(scaled.tradeBudget > plain.tradeBudget);
+
+  // A wild name is cut, and the floor stops it going to nothing.
+  const wild = planRisk(
+    { ...instrument, features: { ...instrument.features, realizedVol60: 300 } },
+    assessment,
+    { ...config, volatilityScaled: 1, volatilityTarget: 30 },
+    10_000_000,
+  );
+  assert.equal(wild.volatilityRiskMultiple, 0.5);
+});

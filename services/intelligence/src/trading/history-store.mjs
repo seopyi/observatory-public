@@ -145,10 +145,17 @@ export async function readSessionCrossSection(pool, sessionDate, currency) {
 }
 
 /** Session dates that carry bars, ascending. The replay walks exactly these. */
-export async function readSessionDates(pool, { currency, from, to } = {}) {
+export async function readSessionDates(
+  pool,
+  { currency, from, to, source = 'provider' } = {},
+) {
+  // The exchange board is its own table, so a krx replay must take its calendar
+  // from there: asking the provider table for sessions would silently replay
+  // only the days that source happens to hold.
+  const table = source === 'krx' ? 'krx_daily_bars' : 'market_daily_bars';
   const values = [];
   const conditions = [];
-  if (currency) {
+  if (currency && source !== 'krx') {
     values.push(currency);
     conditions.push(`currency = $${values.length}`);
   }
@@ -164,7 +171,7 @@ export async function readSessionDates(pool, { currency, from, to } = {}) {
   return (
     await pool.query(
       `SELECT DISTINCT session_date::text AS session_date
-       FROM market_daily_bars ${where}
+       FROM ${table} ${where}
        ORDER BY session_date ASC`,
       values,
     )

@@ -516,9 +516,11 @@ test('the replay can read the exchange board instead of the provider series', as
   // Only common shares, and only rows whose restatement has been stored.
   assert.match(calls[1].text, /kind = 'common'/);
   assert.match(calls[1].text, /adjusted_close IS NOT NULL/);
-  // The restated columns stand in for open/high/low, so indicators and the
-  // traded close never come from different scales.
-  assert.match(calls[1].text, /adjusted_open AS open/);
+  // Both sources hand back prices as traded plus one adjusted close, so the
+  // factor marketFeatures derives is applied exactly once.
+  assert.doesNotMatch(calls[1].text, /adjusted_open/);
+  assert.doesNotMatch(calls[1].text, /adjusted_high/);
+  assert.match(calls[1].text, /open, high, low, close/);
   assert.equal(exchange.get('005930.KS')[0].adjustedClose, 15_720);
 
   await assert.rejects(

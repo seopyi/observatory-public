@@ -363,69 +363,61 @@ export function strategyAssessment(
     signalScore: swingSignalScore,
   };
   // Round-three candidates, frozen in docs/strategy-preregistration-2026-09-25.md
-  // before any of them was scored. Each is the published definition, not a
-  // variant tuned here: the thresholds below are either the literature's or the
-  // ones already in this file, and none of them was chosen by looking at how it
-  // did on our data. Ranking against the rest of the market is not available in
-  // a per-instrument check, so each uses the absolute form of its own measure.
+  // before any of them was scored. Each is the published definition: a
+  // cross-sectional sort against the rest of the market on the same day, not a
+  // threshold on the raw number. That distinction is the strategy, not a detail
+  // of implementation - "12-month return above zero" buys nearly everything in a
+  // rising market and nothing in a falling one, while "top quintile" holds the
+  // same count either way, which is what the literature measured.
+  //
+  // `features.ranks` is filled by withCrossSectionRanks over the day's whole
+  // candidate set. When it is absent the check fails closed: a rank that could
+  // not be computed is not permission to fall back to an absolute threshold.
+  const rank = (key) => f?.ranks?.[key];
+  const topQuintile = (key, label) =>
+    check(
+      `${label} 상위 20%`,
+      Number.isFinite(rank(key)) && rank(key) >= 0.8,
+      Number.isFinite(rank(key))
+        ? `상위 ${((1 - rank(key)) * 100).toFixed(0)}%`
+        : '순위 없음',
+    );
+  const bottomQuintile = (key, label) =>
+    check(
+      `${label} 하위 20%`,
+      Number.isFinite(rank(key)) && rank(key) <= 0.2,
+      Number.isFinite(rank(key))
+        ? `하위 ${(rank(key) * 100).toFixed(0)}%`
+        : '순위 없음',
+    );
+
   const research = [
     {
       id: 'c1-momentum-12-1',
-      checks: [
-        ...shared,
-        check(
-          '12개월 모멘텀(직전 1개월 제외) 양수',
-          f?.momentum12m1 > 0,
-          number(f?.momentum12m1, '%'),
-        ),
-      ],
+      checks: [...shared, topQuintile('momentum12m1', '12-1 모멘텀')],
     },
     {
       id: 'c2-high-52w',
-      checks: [
-        ...shared,
-        check(
-          '52주 범위 상단 20% 이내',
-          f?.high252Position >= 0.8,
-          number(f?.high252Position),
-        ),
-      ],
+      checks: [...shared, topQuintile('high252Position', '52주 범위 위치')],
     },
     {
+      // Reversal buys the losers, so it is the bottom of the same sort.
       id: 'c3-reversal-1m',
-      checks: [
-        ...shared,
-        check(
-          '최근 1개월 수익률 음수 · 단기 반전',
-          f?.reversal1m < 0,
-          number(f?.reversal1m, '%'),
-        ),
-      ],
+      checks: [...shared, bottomQuintile('reversal1m', '최근 1개월 수익률')],
     },
     {
       id: 'c4-low-volatility',
-      checks: [
-        ...shared,
-        check(
-          '60일 실현 변동성 30% 미만',
-          f?.realizedVol60 > 0 && f.realizedVol60 < 30,
-          number(f?.realizedVol60, '%'),
-        ),
-      ],
+      checks: [...shared, bottomQuintile('realizedVol60', '60일 실현 변동성')],
     },
     {
-      // Same entries as C1; the difference is in planRisk, where the size is
-      // scaled by volatility rather than in which names are taken.
+      // Same names as C1 by design; the difference is the size, applied in
+      // planRisk when volatilityScaled is set, not the selection.
       id: 'c5-vol-scaled',
       checks: [
         ...shared,
+        topQuintile('momentum12m1', '12-1 모멘텀'),
         check(
-          '12개월 모멘텀(직전 1개월 제외) 양수',
-          f?.momentum12m1 > 0,
-          number(f?.momentum12m1, '%'),
-        ),
-        check(
-          '변동성 자료 확보',
+          '변동성 자료 확보 · 역가중 배분',
           f?.realizedVol60 > 0,
           number(f?.realizedVol60, '%'),
         ),
@@ -435,11 +427,7 @@ export function strategyAssessment(
       id: 'c6-momentum-regime',
       checks: [
         ...shared,
-        check(
-          '12개월 모멘텀(직전 1개월 제외) 양수',
-          f?.momentum12m1 > 0,
-          number(f?.momentum12m1, '%'),
-        ),
+        topQuintile('momentum12m1', '12-1 모멘텀'),
         check(
           '지수가 200일 평균 위',
           Number.isFinite(benchmark?.features?.sma200) &&
@@ -549,8 +537,33 @@ export function planRisk(
       ? (config.sidewaysRiskMultiple ?? 0)
       : 1;
   if (!(regimeMultiple > 0)) return null;
+  // Inverse-volatility sizing (C5): the same names as the momentum candidate,
+  // but a quieter one is given more of the budget and a wild one less, so each
+  // position contributes a comparable amount of variance instead of a
+  // comparable amount of money. Scaled against a reference volatility so the
+  // average position keeps the configured risk rather than drifting with
+  // whatever the market's overall volatility happens to be, and clamped so one
+  // very quiet name cannot take several positions' worth of budget.
+  //
+  // This is the whole difference between C5 and C1. Without it the two
+  // candidates are the same strategy under two names, and comparing them would
+  // measure nothing.
+  const volatilityMultiple =
+    config.volatilityScaled && f.realizedVol60 > 0
+      ? Math.min(
+          config.volatilityScaleCap ?? 2,
+          Math.max(
+            config.volatilityScaleFloor ?? 0.5,
+            (config.volatilityTarget ?? 30) / f.realizedVol60,
+          ),
+        )
+      : 1;
   const tradeBudget =
-    (accountEquity * config.riskPerTradePct * regimeMultiple) / 100;
+    (accountEquity *
+      config.riskPerTradePct *
+      regimeMultiple *
+      volatilityMultiple) /
+    100;
   const riskBudget = Math.min(tradeBudget, availableRisk);
   // R is the initial price risk per share. Costs sit in riskPerShare for sizing,
   // but the trail and target ladder are measured against the stop distance alone.
@@ -559,6 +572,7 @@ export function planRisk(
     cost,
     regimeCode: assessment.regime?.code ?? null,
     regimeRiskMultiple: regimeMultiple,
+    volatilityRiskMultiple: volatilityMultiple,
     atrAtEntry: f.atr14,
     atrPeriod: 14,
     atrBasis: '확정 일봉 · 수정주가 · Wilder 평활',
