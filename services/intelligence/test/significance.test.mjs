@@ -4,6 +4,7 @@ import {
   positionTStat,
   neweyWestTStat,
   significance,
+  concentration,
   T_THRESHOLD,
 } from '../src/trading/significance.mjs';
 
@@ -57,31 +58,71 @@ test('a short series returns nothing rather than a statistic from two points', (
   assert.equal(neweyWestTStat([]), null);
 });
 
-test('the verdict needs the primary to cross and the corrected figure not to contradict', () => {
-  // Strong and consistent: both agree.
+test('no daily series means no verdict, never a pass on the position figure alone', () => {
   const strong = Array.from({ length: 300 }, (_, i) =>
     i % 3 === 0 ? 0.2 : 0.35,
   );
-  const clear = significance(strong, null);
-  assert.ok(clear.position.t > T_THRESHOLD);
-  assert.equal(clear.passed, true);
-  assert.equal(clear.secondaryContradicts, false);
-
-  // Below the bar on the primary: fails whatever the daily series says.
-  const weak = significance([0.1, -0.1, 0.2, -0.2, 0.05], null);
-  assert.equal(weak.primaryPassed, false);
-  assert.equal(weak.passed, false);
+  const result = significance(strong, null);
+  assert.ok(result.position.t > T_THRESHOLD);
+  assert.equal(result.undecidable, true);
+  assert.equal(result.passed, false);
+  assert.match(result.note, /판정하지 않습니다/);
 });
 
-test('a primary pass that the overlap correction contradicts is recorded as a fail', () => {
+test('the overlap-corrected figure is the binding one', () => {
   const strong = Array.from({ length: 300 }, (_, i) =>
     i % 3 === 0 ? 0.2 : 0.35,
   );
-  // A daily series that trends hard, so its corrected t lands under the bar.
-  const daily = Array.from({ length: 200 }, (_, i) => Math.sin(i / 12) * 0.02);
-  const result = significance(strong, daily);
-  assert.equal(result.primaryPassed, true);
-  assert.equal(result.secondaryContradicts, true);
+  // A daily series that trends, so its corrected t lands under the bar.
+  const trending = Array.from(
+    { length: 200 },
+    (_, i) => Math.sin(i / 12) * 0.02,
+  );
+  const blocked = significance(strong, trending);
+  assert.equal(blocked.positionPassed, true);
+  assert.equal(blocked.dailyPassed, false);
+  assert.equal(blocked.passed, false);
+  assert.match(blocked.note, /동시 보유가 만든 착시/);
+
+  // Both clearing is the only way through.
+  const steady = Array.from({ length: 400 }, (_, i) =>
+    i % 2 === 0 ? 0.004 : 0.003,
+  );
+  const clear = significance(strong, steady);
+  assert.equal(clear.dailyPassed, true);
+  assert.equal(clear.positionPassed, true);
+  assert.equal(clear.passed, true);
+});
+
+test('a weak position figure fails even when the daily series is clean', () => {
+  const weak = [0.1, -0.1, 0.2, -0.2, 0.05];
+  const steady = Array.from({ length: 400 }, (_, i) =>
+    i % 2 === 0 ? 0.004 : 0.003,
+  );
+  const result = significance(weak, steady);
+  assert.equal(result.positionPassed, false);
   assert.equal(result.passed, false);
-  assert.match(result.note, /중첩 보정/);
+});
+
+test('profit concentrated in one name is reported rather than hidden by the average', () => {
+  const spread = Array.from({ length: 20 }, (_, i) => ({
+    symbol: `S${i}`,
+    r: 1,
+  }));
+  const even = concentration(spread);
+  assert.equal(even.symbols, 20);
+  assert.ok(Math.abs(even.topSymbolShare - 0.05) < 1e-9);
+
+  // One holding carries almost everything: same average R, different strategy.
+  const lucky = [
+    { symbol: 'LUCKY', r: 40 },
+    ...Array.from({ length: 19 }, (_, i) => ({ symbol: `S${i}`, r: 0.1 })),
+  ];
+  const skewed = concentration(lucky);
+  assert.equal(skewed.topSymbol, 'LUCKY');
+  assert.ok(skewed.topSymbolShare > 0.9);
+
+  // Losses only, and an empty ledger, answer without dividing by zero.
+  assert.equal(concentration([{ symbol: 'A', r: -1 }]).topSymbolShare, null);
+  assert.equal(concentration([]).topSymbolShare, null);
 });

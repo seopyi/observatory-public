@@ -75,9 +75,44 @@ export function neweyWestTStat(returns, { lag } = {}) {
 export const T_THRESHOLD = 3.0;
 
 /**
- * Both figures and the verdict the pre-registration draws from them. A candidate
- * clears only when the primary crosses the bar and the overlap-corrected figure
- * does not contradict it.
+ * How much of the gross profit came from one name. A strategy whose entire
+ * result is one lucky holding is not a strategy, and the average R will not say
+ * so: it reads the same whether the profit was spread over two hundred trades or
+ * delivered by one.
+ */
+export function concentration(positions) {
+  const wins = positions.filter((p) => Number.isFinite(p.r) && p.r > 0);
+  const gross = wins.reduce((sum, p) => sum + p.r, 0);
+  if (!(gross > 0)) return { gross: 0, topSymbolShare: null, topSymbol: null };
+  const bySymbol = new Map();
+  for (const position of wins)
+    bySymbol.set(
+      position.symbol,
+      (bySymbol.get(position.symbol) ?? 0) + position.r,
+    );
+  const [topSymbol, topR] = [...bySymbol].sort((a, b) => b[1] - a[1])[0];
+  return {
+    gross,
+    symbols: bySymbol.size,
+    topSymbol,
+    topSymbolShare: topR / gross,
+  };
+}
+
+/**
+ * The verdict the pre-registration draws, with the overlap-corrected figure as
+ * the binding one.
+ *
+ * The criterion is written in R per position, so that t is reported - but it is
+ * not what decides. Positions overlap: several are open at once, in the same
+ * market, on the same day, so their outcomes are not independent draws and their
+ * plain standard error is too small. The daily portfolio series with a
+ * Newey-West error is the honest test of the same question, and it is the one
+ * that has to clear the bar.
+ *
+ * A run with no daily series produces no verdict at all. Falling back to the
+ * position figure alone would quietly restore the anti-conservative test this
+ * exists to replace.
  */
 export function significance(
   rMultiples,
@@ -86,19 +121,30 @@ export function significance(
 ) {
   const position = positionTStat(rMultiples);
   const daily = dailyReturns?.length ? neweyWestTStat(dailyReturns) : null;
-  const primaryPassed = Boolean(position && position.t >= threshold);
-  const secondaryContradicts = Boolean(
-    primaryPassed && daily && daily.t < threshold,
-  );
+  if (!daily)
+    return {
+      threshold,
+      position,
+      daily: null,
+      passed: false,
+      undecidable: true,
+      note: '일별 수익률 시계열이 없어 자기상관 보정 t를 계산할 수 없습니다. 판정하지 않습니다.',
+    };
+  const positionPassed = Boolean(position && position.t >= threshold);
+  const dailyPassed = daily.t >= threshold;
   return {
     threshold,
     position,
     daily,
-    primaryPassed,
-    secondaryContradicts,
-    passed: primaryPassed && !secondaryContradicts,
-    note: secondaryContradicts
-      ? '포지션 기준 t는 통과했으나 중첩 보정 t가 기준 미만입니다. 동시 보유가 만든 착시로 보고 불합격 처리합니다.'
-      : null,
+    positionPassed,
+    dailyPassed,
+    passed: dailyPassed && positionPassed,
+    undecidable: false,
+    note:
+      dailyPassed && !positionPassed
+        ? '보정 t는 통과했으나 포지션 t가 기준 미만입니다. 두 기준을 모두 넘어야 합격입니다.'
+        : !dailyPassed && positionPassed
+          ? '포지션 t는 통과했으나 자기상관 보정 t가 기준 미만입니다. 동시 보유가 만든 착시로 보고 불합격입니다.'
+          : null,
   };
 }
