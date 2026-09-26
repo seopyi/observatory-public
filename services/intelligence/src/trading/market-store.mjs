@@ -89,16 +89,23 @@ export async function commitMarketFrame(pool, frame, now = Date.now()) {
 }
 
 export async function commandMarketTrading(pool, command, now = Date.now()) {
+  const review = command?.action === 'review';
+  const allowedKeys = review
+    ? ['action', 'requestId', 'recommendationId', 'verdict', 'note']
+    : ['action', 'requestId', 'config'];
   if (
     !command ||
-    !['start', 'pause', 'stop', 'configure'].includes(command.action) ||
+    !['start', 'pause', 'stop', 'configure', 'review'].includes(command.action) ||
     typeof command.requestId !== 'string' ||
     !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
       command.requestId,
     ) ||
-    Object.keys(command).some(
-      (key) => !['action', 'requestId', 'config'].includes(key),
-    )
+    Object.keys(command).some((key) => !allowedKeys.includes(key)) ||
+    (review &&
+      (typeof command.recommendationId !== 'string' ||
+        !['approve', 'reject', 'hold'].includes(command.verdict) ||
+        (command.note !== undefined &&
+          (typeof command.note !== 'string' || command.note.length > 500))))
   )
     throw new Error('유효한 매매 명령과 고유 요청 번호가 필요합니다.');
   const orderedConfig =
@@ -112,6 +119,9 @@ export async function commandMarketTrading(pool, command, now = Date.now()) {
         session: MARKET_SESSION,
         action: command.action,
         config: orderedConfig,
+        recommendationId: command.recommendationId,
+        verdict: command.verdict,
+        note: command.note,
       }),
     )
     .digest('hex');

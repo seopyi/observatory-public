@@ -471,6 +471,12 @@ export async function runBacktest(
     if (fresh > 0) ledger.unshift(...state.orders.slice(0, fresh));
     seenOrders = state.orderCount;
   };
+  // What the index itself did over the same sessions. A strategy that does not
+  // beat holding the index has not earned the risk, the effort or the costs, and
+  // that comparison is only honest against the exact same window - so it is
+  // taken from the same bars the replay already loads rather than quoted from
+  // elsewhere.
+  const indexLevels = new Map();
   for (let index = 0; index < sessions.length; index += 1) {
     const sessionDate = sessions[index];
     const nextSessionDate = sessions[index + 1] ?? sessionDate;
@@ -506,6 +512,13 @@ export async function runBacktest(
       barsBySymbol,
       benchmarkMeta: benchmarkRegistry,
     })) {
+      for (const benchmark of frame.benchmarks ?? [])
+        if (Number.isFinite(benchmark.price) && benchmark.price > 0) {
+          const seen = indexLevels.get(benchmark.symbol) ?? {};
+          seen.first ??= benchmark.price;
+          seen.last = benchmark.price;
+          indexLevels.set(benchmark.symbol, seen);
+        }
       if (!frame.instruments.length) continue;
       // Where each name stands against the rest of the day's market. The
       // cross-sectional candidates read this; computing it here is the only
@@ -547,6 +560,18 @@ export async function runBacktest(
     ledger,
     equityCurve,
     coverage: { ...coverage, ratio: covered },
+    // Buy and hold, before any cost. The real thing costs a spread once and an
+    // ETF's fee each year, so this is the friendly version of the bar - a
+    // strategy that only just clears it has not cleared it.
+    buyAndHold: [...indexLevels]
+      .filter(([, level]) => level.first > 0 && Number.isFinite(level.last))
+      .map(([symbol, level]) => ({
+        symbol,
+        from: level.first,
+        to: level.last,
+        returnPct: (level.last / level.first - 1) * 100,
+      }))
+      .sort((a, b) => a.symbol.localeCompare(b.symbol)),
     limitations: [...limitations],
   };
 }

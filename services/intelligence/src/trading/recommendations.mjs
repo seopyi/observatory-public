@@ -1,0 +1,148 @@
+const ACTIVE = new Set(['pending', 'held', 'approved_pending_revalidation']);
+const VERDICTS = new Set(['approve', 'reject', 'hold']);
+
+const recommendationId = (state, instrument, route) =>
+  [
+    state.id,
+    'recommendation',
+    instrument.symbol,
+    instrument.sessionDate ?? 'unknown-session',
+    route.strategyId ?? 'no-strategy',
+    route.policyVersion,
+  ].join(':');
+
+const signalKey = (instrument, route) =>
+  [
+    instrument.symbol,
+    instrument.sessionDate ?? 'unknown-session',
+    route.strategyId ?? 'no-strategy',
+    route.policyVersion,
+  ].join(':');
+
+export function syncRecommendations(state, instruments, now = Date.now()) {
+  state.recommendations ??= [];
+  state.recommendationActions ??= [];
+  const current = new Map(instruments.map((item) => [item.symbol, item]));
+
+  for (const recommendation of state.recommendations) {
+    if (!ACTIVE.has(recommendation.status)) continue;
+    const instrument = current.get(recommendation.symbol);
+    const route = instrument?.assessment?.decisionRoute;
+    if (Date.parse(recommendation.expiresAt) <= now) {
+      recommendation.status = 'expired';
+      recommendation.closedAt = new Date(now).toISOString();
+      recommendation.closeReason = '추천 유효시간이 지났습니다.';
+      continue;
+    }
+    if (
+      !instrument ||
+      route?.route !== 'REVIEW' ||
+      route.strategyId !== recommendation.strategyId
+    ) {
+      recommendation.status = 'invalidated';
+      recommendation.closedAt = new Date(now).toISOString();
+      recommendation.closeReason =
+        route?.hardBlocks?.[0] ?? '전략 또는 진입 조건이 변경됐습니다.';
+      continue;
+    }
+    recommendation.lastEvaluatedAt = route.evaluatedAt;
+    recommendation.latestScore = route.score;
+    if (
+      recommendation.status === 'approved_pending_revalidation' &&
+      Date.parse(instrument.at ?? '') >
+        Date.parse(recommendation.approvedMarketAt ?? '')
+    ) {
+      recommendation.status = 'approved_shadow';
+      recommendation.revalidatedAt = new Date(now).toISOString();
+      recommendation.revalidatedMarketAt = instrument.at;
+      recommendation.revalidatedPrice = instrument.price;
+      recommendation.closeReason =
+        '새 시세에서 조건을 재확인했습니다. shadow 단계라 주문은 생성하지 않습니다.';
+    }
+  }
+
+  const knownSignals = new Set(
+    state.recommendations.map((item) => item.signalKey),
+  );
+  for (const instrument of instruments) {
+    const route = instrument.assessment?.decisionRoute;
+    if (route?.route !== 'REVIEW') continue;
+    const key = signalKey(instrument, route);
+    if (knownSignals.has(key)) continue;
+    knownSignals.add(key);
+    state.recommendations.unshift({
+      id: recommendationId(state, instrument, route),
+      signalKey: key,
+      symbol: instrument.symbol,
+      name: instrument.name,
+      currency: instrument.currency,
+      market: instrument.market,
+      strategyId: route.strategyId,
+      setup: instrument.assessment.setup ?? '진입 조건 충족',
+      status: 'pending',
+      score: route.score,
+      latestScore: route.score,
+      scoreMeaning: route.scoreMeaning,
+      createdAt: new Date(now).toISOString(),
+      evaluatedAt: route.evaluatedAt,
+      lastEvaluatedAt: route.evaluatedAt,
+      expiresAt: route.expiresAt,
+      marketAt: instrument.at,
+      price: instrument.price,
+      plan: route.plan,
+      reasons: route.reviewReasons,
+      policyVersion: route.policyVersion,
+      shadow: true,
+    });
+  }
+  state.recommendations = state.recommendations.slice(0, 200);
+  state.recommendationActions = state.recommendationActions.slice(0, 500);
+  return state;
+}
+
+export function decideRecommendation(state, command, now = Date.now()) {
+  if (!VERDICTS.has(command.verdict))
+    throw new Error('승인·보류·거절 중 하나를 선택해 주세요.');
+  const recommendation = (state.recommendations ?? []).find(
+    (item) => item.id === command.recommendationId,
+  );
+  if (!recommendation) throw new Error('추천 기록을 찾을 수 없습니다.');
+  if (!['pending', 'held'].includes(recommendation.status))
+    throw new Error('이미 종료됐거나 처리된 추천입니다.');
+  if (Date.parse(recommendation.expiresAt) <= now) {
+    recommendation.status = 'expired';
+    recommendation.closedAt = new Date(now).toISOString();
+    recommendation.closeReason = '추천 유효시간이 지나 선택을 적용하지 않았습니다.';
+    return recommendation;
+  }
+
+  const at = new Date(now).toISOString();
+  recommendation.status =
+    command.verdict === 'approve'
+      ? 'approved_pending_revalidation'
+      : command.verdict === 'reject'
+        ? 'rejected'
+        : 'held';
+  recommendation.decidedAt = at;
+  recommendation.note = command.note ?? null;
+  if (command.verdict === 'approve') {
+    recommendation.approvedMarketAt = recommendation.marketAt;
+    recommendation.closeReason =
+      '승인 의도를 기록했습니다. 다음 새 시세에서 조건을 다시 확인합니다.';
+  } else if (command.verdict === 'reject') {
+    recommendation.closedAt = at;
+    recommendation.closeReason = '사용자가 추천을 거절했습니다.';
+  } else {
+    recommendation.closeReason = '사용자가 추천을 보류했습니다.';
+  }
+  state.recommendationActions ??= [];
+  state.recommendationActions.unshift({
+    id: command.requestId,
+    recommendationId: recommendation.id,
+    verdict: command.verdict,
+    note: command.note ?? null,
+    at,
+    shadow: true,
+  });
+  return recommendation;
+}

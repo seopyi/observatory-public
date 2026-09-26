@@ -281,6 +281,8 @@ export function buildMarketTradingView(
     riskBudgets: riskBudgetStatus(state, view.accounts),
     positions: view.positions.map(publicPosition),
     pendingOrders: state.pending.map(publicPendingOrder),
+    recommendations: (state.recommendations ?? []).slice(0, 50),
+    recommendationActions: (state.recommendationActions ?? []).slice(0, 100),
     orders: state.orders.map(publicDecision),
     events: state.events.map(publicDecision),
     journal: state.journal,

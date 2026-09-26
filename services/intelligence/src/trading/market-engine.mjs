@@ -19,6 +19,11 @@ import {
 import { classifyRegime, costModel, returnCorrelation } from './features.mjs';
 import { priceLimitState } from './price-limits.mjs';
 import { floorQuantity, quantityStep, roundQuantity } from './quantity.mjs';
+import { routeTradeDecision } from './decision-router.mjs';
+import {
+  decideRecommendation,
+  syncRecommendations,
+} from './recommendations.mjs';
 
 export const MARKET_SESSION = 'market-v1';
 export const MARKET_CONFIG = Object.freeze({
@@ -1024,6 +1029,41 @@ export function updateMarketState(previous, frame, now = Date.now()) {
         )
       : assessInstrument(instrument, state.config),
   }));
+  // The hybrid router starts as a shadow decision layer. It explains how the
+  // same setup would be split into review/watch/block and deliberately cannot
+  // change the existing paper ledger until its policy is validated separately.
+  state.instruments = state.instruments.map((instrument) => {
+    const account = state.accounts[instrument.currency];
+    const risk =
+      enhanced && account
+        ? planRisk(
+            instrument,
+            instrument.assessment,
+            state.config,
+            equity(state, instrument.currency),
+            state.positions,
+          )
+        : null;
+    return {
+      ...instrument,
+      assessment: {
+        ...instrument.assessment,
+        decisionRoute: routeTradeDecision({
+          instrument,
+          assessment: instrument.assessment,
+          risk,
+          strategyEvidence:
+            state.strategyEvidence?.[instrument.assessment.strategyId],
+          eventRisk: instrument.eventRisk,
+          operational: {
+            accountBlocked: Boolean(account?.blocked),
+          },
+          now,
+        }),
+      },
+    };
+  });
+  if (!state.comparison) syncRecommendations(state, state.instruments, now);
   if (observation || swing)
     state.instruments.sort(
       (a, b) =>
@@ -1487,9 +1527,24 @@ export function marketCommand(previous, command, now = Date.now()) {
         now,
       );
       break;
+    case 'review': {
+      const recommendation = decideRecommendation(state, command, now);
+      addJournal(
+        state,
+        `${recommendation.name}: 추천 ${
+          command.verdict === 'approve'
+            ? '승인 의도'
+            : command.verdict === 'reject'
+              ? '거절'
+              : '보류'
+        } 기록 · shadow 단계이므로 기존 주문에는 영향이 없습니다.`,
+        now,
+      );
+      break;
+    }
     default:
       throw new Error(
-        '실제 데이터 모드에서는 시작·정지·설정 변경만 지원합니다. 시세는 자동 수집됩니다.',
+        '지원하지 않는 실제 데이터 매매 명령입니다.',
       );
   }
   state.updatedAt = new Date(now).toISOString();

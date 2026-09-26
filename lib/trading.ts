@@ -30,6 +30,35 @@ export type TradingConfig = {
 
 export type TradingHorizon = 'intraday' | 'swing' | 'signal';
 
+export type TradingDecisionRoute = {
+  route: 'AUTO_PAPER' | 'REVIEW' | 'WATCH' | 'BLOCK';
+  score: number;
+  scoreMeaning: string;
+  policyVersion: string;
+  evaluatedAt: string;
+  expiresAt: string;
+  strategyId: string | null;
+  hardBlocks: string[];
+  reviewReasons: string[];
+  components: Array<{
+    key: string;
+    label: string;
+    score: number;
+    max: number;
+    reasons: string[];
+  }>;
+  plan: {
+    entryPrice: number;
+    stopPrice: number;
+    targetPrice: number;
+    maxQuantity: number;
+    riskBudget?: number;
+    stopDistancePct?: number;
+  } | null;
+  shadow: boolean;
+  automationEligible: boolean;
+};
+
 export type TradingPolicy = Record<string, string | number | boolean>;
 
 export type TradingPosition = {
@@ -127,6 +156,15 @@ export type TradingSnapshot = {
     lastOrders?: TradingSnapshot['orders'];
   }>;
   pendingOrders?: TradingPendingOrder[];
+  recommendations?: TradingRecommendation[];
+  recommendationActions?: Array<{
+    id: string;
+    recommendationId: string;
+    verdict: 'approve' | 'reject' | 'hold';
+    note: string | null;
+    at: string;
+    shadow: boolean;
+  }>;
   archivedSimulation?: { orderCount: number; preserved: boolean };
   status: 'paused' | 'running' | 'stopped';
   tick: number;
@@ -202,6 +240,44 @@ export type TradingSnapshot = {
       url: string | null;
     }>;
   };
+};
+
+export type TradingRecommendation = {
+  id: string;
+  signalKey: string;
+  symbol: string;
+  name: string;
+  currency: 'KRW' | 'USD';
+  market: string;
+  strategyId: string | null;
+  setup: string;
+  status:
+    | 'pending'
+    | 'held'
+    | 'approved_pending_revalidation'
+    | 'approved_shadow'
+    | 'rejected'
+    | 'expired'
+    | 'invalidated';
+  score: number;
+  latestScore: number;
+  scoreMeaning: string;
+  createdAt: string;
+  evaluatedAt: string;
+  lastEvaluatedAt: string;
+  expiresAt: string;
+  marketAt: string;
+  price: number;
+  plan: TradingDecisionRoute['plan'];
+  reasons: string[];
+  policyVersion: string;
+  shadow: boolean;
+  decidedAt?: string;
+  closedAt?: string;
+  closeReason?: string;
+  revalidatedAt?: string;
+  revalidatedMarketAt?: string;
+  revalidatedPrice?: number;
 };
 
 export type TradingEvidence = {
@@ -371,6 +447,7 @@ export type MarketInstrument = {
       eligible: boolean;
       checks: Array<{ label: string; passed: boolean; value: string }>;
     }>;
+    decisionRoute?: TradingDecisionRoute;
   };
   features?: {
     atr14: number | null;

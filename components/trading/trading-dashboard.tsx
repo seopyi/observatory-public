@@ -48,6 +48,20 @@ const portfolioLabel = (portfolioId: string, horizon?: TradingHorizon) => {
   if (portfolioId === 'long-term') return '수일 이상 포지션 관찰';
   return horizon === 'signal' ? '전략 신호 독립 검증' : '독립 모의계좌';
 };
+const decisionRouteLabel = (route?: string) =>
+  ({
+    AUTO_PAPER: '자동 모의 후보',
+    REVIEW: '차트 확인 추천',
+    WATCH: '관찰 후보',
+    BLOCK: '거래 금지',
+  })[route ?? ''] ?? '판단 준비 중';
+const decisionRouteClass = (route?: string) =>
+  ({
+    AUTO_PAPER: 'auto',
+    REVIEW: 'review',
+    WATCH: 'watch',
+    BLOCK: 'block',
+  })[route ?? ''] ?? 'watch';
 /** Plain-language rule summary for the selected account's frozen settings. */
 function accountRules(
   config: TradingConfig | undefined,
@@ -447,7 +461,10 @@ export function TradingDashboard() {
     const timer = window.setTimeout(() => setCheckedAt(Date.now()), remaining);
     return () => window.clearTimeout(timer);
   }, [data?.marketData?.checkedAt]);
-  const act = async (action: string) => {
+  const act = async (
+    action: string,
+    detail: Record<string, string> = {},
+  ) => {
     if (actionPending.current) return;
     actionPending.current = true;
     cancelPoll.current();
@@ -463,6 +480,7 @@ export function TradingDashboard() {
           action,
           requestId: crypto.randomUUID(),
           ...(action === 'configure' ? { config: draft } : {}),
+          ...detail,
         }),
       });
       const payload = await readSnapshot(response);
@@ -479,6 +497,7 @@ export function TradingDashboard() {
               '매매를 일시정지하고 대기 주문을 취소했습니다. 시세 관찰은 계속됩니다.',
             stop: '자동 실행을 중단했습니다. 보유 내역은 유지됩니다.',
             configure: '운용 설정을 저장했습니다.',
+            review: '추천 판단을 기록했습니다. 새 시세에서 다시 검증합니다.',
           } as Record<string, string>
         )[action] ?? '완료했습니다.',
       );
@@ -500,6 +519,20 @@ export function TradingDashboard() {
   const feedStale =
     !!data?.marketData?.checkedAt &&
     checkedAt - Date.parse(data.marketData.checkedAt) > 150_000;
+  const recommendations = data?.recommendations ?? [];
+  const visibleRecommendations = [
+    ...recommendations.filter((item) =>
+      ['pending', 'held', 'approved_pending_revalidation'].includes(
+        item.status,
+      ),
+    ),
+    ...recommendations.filter(
+      (item) =>
+        !['pending', 'held', 'approved_pending_revalidation'].includes(
+          item.status,
+        ),
+    ),
+  ].slice(0, 8);
   const resultAccounts = data
     ? [
         {
@@ -963,6 +996,144 @@ export function TradingDashboard() {
       <TradingCharts data={data} />
       <UniversePanel data={data} />
       <ResearchPanels data={data} />
+      <section className="trading-panel trading-recommendations-panel">
+        <div className="trading-panel-heading">
+          <div>
+            <h2>직접 확인할 추천</h2>
+            <p>
+              자동 승격 근거가 부족하지만 기술 조건을 통과한 후보입니다. 승인을
+              눌러도 즉시 주문하지 않고 새 시세에서 다시 검사합니다.
+            </p>
+          </div>
+          <span>
+            검토 대기{' '}
+            {
+              recommendations.filter((item) =>
+                ['pending', 'held'].includes(item.status),
+              ).length
+            }
+            건
+          </span>
+        </div>
+        <div className="trading-recommendation-grid">
+          {visibleRecommendations.map((recommendation) => (
+            <article
+              className={`trading-recommendation ${recommendation.status}`}
+              key={recommendation.id}
+            >
+              <div className="trading-recommendation-title">
+                <div>
+                  <h3>{recommendation.name}</h3>
+                  <span>
+                    {recommendation.symbol} · {recommendation.setup}
+                  </span>
+                </div>
+                <strong>{recommendation.latestScore.toFixed(0)}점</strong>
+              </div>
+              <div className="trading-recommendation-plan">
+                <span>
+                  판단가{' '}
+                  <b>{money(recommendation.price, recommendation.currency)}</b>
+                </span>
+                <span>
+                  손절{' '}
+                  <b>
+                    {recommendation.plan
+                      ? money(
+                          recommendation.plan.stopPrice,
+                          recommendation.currency,
+                        )
+                      : '계산 대기'}
+                  </b>
+                </span>
+                <span>
+                  목표{' '}
+                  <b>
+                    {recommendation.plan
+                      ? money(
+                          recommendation.plan.targetPrice,
+                          recommendation.currency,
+                        )
+                      : '계산 대기'}
+                  </b>
+                </span>
+                <span>
+                  최대{' '}
+                  <b>{recommendation.plan?.maxQuantity ?? 0}주</b>
+                </span>
+              </div>
+              <p className="trading-muted">
+                {recommendation.status === 'pending'
+                  ? `추천 유효 ${datedTime(recommendation.expiresAt)}까지`
+                  : recommendation.status === 'held'
+                    ? '사용자 확인 보류'
+                    : recommendation.status ===
+                        'approved_pending_revalidation'
+                      ? '승인 기록 · 다음 새 시세 재검증 대기'
+                      : recommendation.closeReason ?? '검토 기록 완료'}
+              </p>
+              <details className="trading-evidence">
+                <summary>자동으로 보내지 않은 이유</summary>
+                <ul>
+                  {recommendation.reasons.slice(0, 6).map((reason) => (
+                    <li key={reason}>{reason}</li>
+                  ))}
+                </ul>
+                <p>{recommendation.scoreMeaning}</p>
+              </details>
+              {['pending', 'held'].includes(recommendation.status) && (
+                <div className="trading-recommendation-actions">
+                  <Button
+                    disabled={busy || feedStale}
+                    onClick={() =>
+                      void act('review', {
+                        recommendationId: recommendation.id,
+                        verdict: 'approve',
+                      })
+                    }
+                  >
+                    승인 기록
+                  </Button>
+                  <Button
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() =>
+                      void act('review', {
+                        recommendationId: recommendation.id,
+                        verdict: 'hold',
+                      })
+                    }
+                  >
+                    보류
+                  </Button>
+                  <Button
+                    variant="destructive"
+                    disabled={busy}
+                    onClick={() =>
+                      void act('review', {
+                        recommendationId: recommendation.id,
+                        verdict: 'reject',
+                      })
+                    }
+                  >
+                    거절
+                  </Button>
+                </div>
+              )}
+            </article>
+          ))}
+          {!visibleRecommendations.length && (
+            <div className="trading-empty compact">
+              현재 직접 확인할 추천이 없습니다. 조건을 통과한 종목만 여기에
+              나타납니다.
+            </div>
+          )}
+        </div>
+        <p className="trading-results-note">
+          현재는 shadow 기록 단계입니다. 사용자의 승인·보류·거절이 기존
+          모의계좌 주문이나 실제 주문을 만들지 않습니다.
+        </p>
+      </section>
       <section className="trading-panel trading-market-panel">
         <div className="trading-panel-heading">
           <div>
@@ -1007,6 +1178,36 @@ export function TradingDashboard() {
                   <br />
                   수신 {datedTime(instrument.receivedAt)}
                 </p>
+                {instrument.assessment.decisionRoute && (
+                  <div
+                    className={`trading-decision-route ${decisionRouteClass(instrument.assessment.decisionRoute.route)}`}
+                  >
+                    <div>
+                      <strong>
+                        {decisionRouteLabel(
+                          instrument.assessment.decisionRoute.route,
+                        )}
+                      </strong>
+                      <span>
+                        자동 적합도{' '}
+                        {instrument.assessment.decisionRoute.score.toFixed(0)}점
+                      </span>
+                    </div>
+                    <p>
+                      {instrument.assessment.decisionRoute.route === 'BLOCK'
+                        ? instrument.assessment.decisionRoute.hardBlocks[0]
+                        : instrument.assessment.decisionRoute.route === 'REVIEW'
+                          ? '조건은 확인됐지만 자동 승격 근거가 부족해 직접 확인이 필요합니다.'
+                          : instrument.assessment.decisionRoute.route ===
+                              'AUTO_PAPER'
+                            ? '사전 검증 기준을 통과한 자동 모의매매 후보입니다.'
+                            : '진입 조건이 완성될 때까지 관찰합니다.'}
+                    </p>
+                    <small>
+                      이 점수는 예상 승률이 아닙니다 · 현재 shadow 판단
+                    </small>
+                  </div>
+                )}
                 {instrument.indicators && (
                   <div className="trading-market-metrics">
                     <span>
@@ -1094,6 +1295,30 @@ export function TradingDashboard() {
                     </a>
                   )}
                 </details>
+                {instrument.assessment.decisionRoute && (
+                  <details className="trading-evidence">
+                    <summary>자동·추천 판단 점수 확인</summary>
+                    <ul>
+                      {instrument.assessment.decisionRoute.components.map(
+                        (item) => (
+                          <li key={item.key}>
+                            {item.label}
+                            <strong>
+                              {item.score.toFixed(0)} / {item.max}점
+                            </strong>
+                            {!!item.reasons.length && (
+                              <span>{item.reasons.join(' · ')}</span>
+                            )}
+                          </li>
+                        ),
+                      )}
+                    </ul>
+                    <p>
+                      정책 {instrument.assessment.decisionRoute.policyVersion} ·
+                      5분 뒤에는 새 시세로 다시 판단합니다.
+                    </p>
+                  </details>
+                )}
                 {!!instrument.relatedNews?.length && (
                   <details className="trading-evidence">
                     <summary>

@@ -803,6 +803,99 @@
   font-size: 13px;
   line-height: 1.6;
 }
+.trading-decision-route {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  margin: 14px 0;
+  padding: 11px 12px;
+  background: color-mix(in srgb, var(--card) 92%, transparent);
+}
+.trading-decision-route > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  align-items: baseline;
+}
+.trading-decision-route strong {
+  font-size: 13px;
+}
+.trading-decision-route span,
+.trading-decision-route small {
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.trading-decision-route p {
+  margin: 7px 0 5px;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.trading-decision-route.auto {
+  border-color: #77d8be;
+}
+.trading-decision-route.review {
+  border-color: #e4bd70;
+}
+.trading-decision-route.watch {
+  border-color: var(--muted-foreground);
+}
+.trading-decision-route.block {
+  border-color: #ff9c98;
+}
+.trading-recommendation-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.trading-recommendation {
+  min-width: 0;
+  padding: 20px 22px;
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+.trading-recommendation-title {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.trading-recommendation-title h3 {
+  font-size: 16px;
+  margin-bottom: 4px;
+}
+.trading-recommendation-title span,
+.trading-recommendation-title > strong {
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.trading-recommendation.pending .trading-recommendation-title > strong,
+.trading-recommendation.held .trading-recommendation-title > strong {
+  color: #e4bd70;
+}
+.trading-recommendation-plan {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+  margin: 15px 0 10px;
+}
+.trading-recommendation-plan span {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.trading-recommendation-plan b {
+  color: var(--foreground);
+  font-weight: 600;
+}
+.trading-recommendation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 15px;
+}
+.trading-recommendation-actions button {
+  flex: 1 1 92px;
+}
 .trading-evidence {
   font-size: 13px;
   line-height: 1.7;
@@ -856,6 +949,9 @@
 }
 @media (max-width: 560px) {
   .trading-instruments {
+    grid-template-columns: 1fr;
+  }
+  .trading-recommendation-grid {
     grid-template-columns: 1fr;
   }
   .trading-instrument {

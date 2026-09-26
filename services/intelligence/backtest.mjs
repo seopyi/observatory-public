@@ -88,6 +88,15 @@ function reportResult(result) {
       `  ${account.currency}  월평균 ${pct(account.averageMonthlyReturn)} · 중앙값 ${pct(account.medianMonthlyReturn)} · 상승월 ${account.positiveMonths}/${account.months.length} · 최악월 ${pct(account.worstMonthlyReturn)} · 최대낙폭 ${pct(account.maxDrawdown)}`,
     );
   out('');
+  if (result.buyAndHold?.length) {
+    out('같은 구간의 지수 매수 후 보유 (비용 전)');
+    for (const index of result.buyAndHold)
+      out(
+        `  ${index.symbol.padEnd(8)} ${index.returnPct >= 0 ? '+' : ''}${index.returnPct.toFixed(2)}%`,
+      );
+    out('  전략이 이 값을 넘지 못하면 지수를 사는 편이 낫습니다.');
+    out('');
+  }
   out('매매');
   out(
     `  체결 ${result.state.orderCount}건 (전량 집계 ${result.ledger.length}건) · 청산 주문 ${summary.exitCount}건 · 완결 포지션 ${summary.count}개`,
