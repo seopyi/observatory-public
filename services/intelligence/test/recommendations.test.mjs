@@ -26,6 +26,18 @@ const instrument = (time = at, decisionRoute = route) => ({
   sessionDate: '2026-09-26',
   at: new Date(time).toISOString(),
   price: 100,
+  intraday: {
+    oneMinute: [
+      {
+        at: new Date(time - 60_000).toISOString(),
+        open: 99,
+        high: 101,
+        low: 98,
+        close: 100,
+        volume: 100,
+      },
+    ],
+  },
   assessment: { setup: '돌파', decisionRoute },
 });
 
@@ -39,7 +51,11 @@ test('review routes create one stable recommendation per signal', () => {
 });
 
 test('approval waits for a later quote and only records a shadow result', () => {
-  const state = { id: 'market', recommendations: [] };
+  const state = {
+    id: 'market',
+    recommendations: [],
+    instruments: [instrument()],
+  };
   syncRecommendations(state, [instrument()], at);
   const rec = state.recommendations[0];
   decideRecommendation(
@@ -54,13 +70,18 @@ test('approval waits for a later quote and only records a shadow result', () => 
   assert.equal(rec.status, 'approved_pending_revalidation');
   syncRecommendations(state, [instrument(at)], at + 30_000);
   assert.equal(rec.status, 'approved_pending_revalidation');
-  syncRecommendations(state, [instrument(at + 60_000)], at + 60_000);
+  state.instruments = [instrument(at + 60_000)];
+  syncRecommendations(state, state.instruments, at + 60_000);
   assert.equal(rec.status, 'approved_shadow');
   assert.match(rec.closeReason, /주문은 생성하지 않습니다/);
 });
 
 test('a changed route invalidates approval before it can be revalidated', () => {
-  const state = { id: 'market', recommendations: [] };
+  const state = {
+    id: 'market',
+    recommendations: [],
+    instruments: [instrument()],
+  };
   syncRecommendations(state, [instrument()], at);
   const rec = state.recommendations[0];
   decideRecommendation(
@@ -88,7 +109,11 @@ test('a changed route invalidates approval before it can be revalidated', () => 
 });
 
 test('expired recommendations cannot be approved', () => {
-  const state = { id: 'market', recommendations: [] };
+  const state = {
+    id: 'market',
+    recommendations: [],
+    instruments: [instrument()],
+  };
   syncRecommendations(state, [instrument()], at);
   const rec = state.recommendations[0];
   decideRecommendation(
@@ -102,4 +127,27 @@ test('expired recommendations cannot be approved', () => {
   );
   assert.equal(rec.status, 'expired');
   assert.equal(state.recommendationActions.length, 0);
+});
+
+test('approval fails closed when a completed minute bar is missing', () => {
+  const state = {
+    id: 'market',
+    recommendations: [],
+    instruments: [instrument()],
+  };
+  syncRecommendations(state, state.instruments, at);
+  state.instruments[0].intraday.oneMinute = [];
+  assert.throws(
+    () =>
+      decideRecommendation(
+        state,
+        {
+          requestId: 'request-4',
+          recommendationId: state.recommendations[0].id,
+          verdict: 'approve',
+        },
+        at + 1_000,
+      ),
+    /1분봉/,
+  );
 });

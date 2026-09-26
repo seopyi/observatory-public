@@ -62,6 +62,24 @@ const decisionRouteClass = (route?: string) =>
     WATCH: 'watch',
     BLOCK: 'block',
   })[route ?? ''] ?? 'watch';
+const eventRiskLabel = (status?: string) =>
+  ({
+    clear: '공식 공시 위험 없음',
+    caution: '공시 내용 직접 확인',
+    blocked: '중대 공시로 거래 금지',
+    unknown: '공시 수집 확인 필요',
+  })[status ?? 'unknown'];
+const hasFreshMinute = (
+  data: TradingSnapshot | null,
+  symbol: string,
+  now: number,
+) => {
+  const minute = data?.instruments
+    ?.find((item) => item.symbol === symbol)
+    ?.intraday?.oneMinute.at(-1);
+  const at = Date.parse(minute?.at ?? '');
+  return Number.isFinite(at) && at <= now && now - at <= 5 * 60_000;
+};
 /** Plain-language rule summary for the selected account's frozen settings. */
 function accountRules(
   config: TradingConfig | undefined,
@@ -1013,6 +1031,10 @@ export function TradingDashboard() {
               ).length
             }
             건
+            {' · '}공시{' '}
+            {data?.eventCoverage?.status === 'connected'
+              ? '연결'
+              : '확인 필요'}
           </span>
         </div>
         <div className="trading-recommendation-grid">
@@ -1084,7 +1106,11 @@ export function TradingDashboard() {
               {['pending', 'held'].includes(recommendation.status) && (
                 <div className="trading-recommendation-actions">
                   <Button
-                    disabled={busy || feedStale}
+                    disabled={
+                      busy ||
+                      feedStale ||
+                      !hasFreshMinute(data, recommendation.symbol, checkedAt)
+                    }
                     onClick={() =>
                       void act('review', {
                         recommendationId: recommendation.id,
@@ -1319,12 +1345,46 @@ export function TradingDashboard() {
                     </p>
                   </details>
                 )}
+                {instrument.eventRisk && (
+                  <details className="trading-evidence">
+                    <summary>
+                      {eventRiskLabel(instrument.eventRisk.status)}
+                    </summary>
+                    <ul>
+                      {instrument.eventRisk.reasons.map((reason) => (
+                        <li key={reason}>{reason}</li>
+                      ))}
+                    </ul>
+                    {!!instrument.eventRisk.officialItems.length && (
+                      <>
+                        {instrument.eventRisk.officialItems.map((item) => (
+                          <p key={item.id}>
+                            {item.url ? (
+                              <a href={item.url} target="_blank" rel="noreferrer">
+                                {item.title} ↗
+                              </a>
+                            ) : (
+                              item.title
+                            )}
+                          </p>
+                        ))}
+                      </>
+                    )}
+                    <p>
+                      공식 OpenDART만 차단 판단에 사용 · 일반 뉴스{' '}
+                      {instrument.eventRisk.unverifiedNewsCount}건은 참고 전용
+                    </p>
+                  </details>
+                )}
                 {!!instrument.relatedNews?.length && (
                   <details className="trading-evidence">
                     <summary>
                       관련 실제 뉴스·공시 {instrument.relatedNews.length}건
                     </summary>
-                    <p>참고 자료이며 현재 매매 조건에는 사용하지 않습니다.</p>
+                    <p>
+                      공식 공시의 중대 위험만 차단에 사용합니다. 일반 뉴스와 긍정
+                      공시는 매수 가중치에 사용하지 않습니다.
+                    </p>
                     {instrument.relatedNews.map((news) => (
                       <p key={news.id}>
                         {news.url ? (

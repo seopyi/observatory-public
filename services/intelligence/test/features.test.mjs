@@ -255,3 +255,16 @@ test('inverse-volatility sizing is what separates C5 from C1', async () => {
   );
   assert.equal(wild.volatilityRiskMultiple, 0.5);
 });
+
+test('C5 is given the sizing flag that separates it from C1', async () => {
+  // The rule exists in planRisk, but a flag nothing sets is a rule nothing runs.
+  // Both candidates returned identical ledgers in the design period until this
+  // was wired, which is the only way that bug ever shows itself: two strategies
+  // that are supposed to differ produce the same number and nothing errors.
+  const { readFileSync } = await import('node:fs');
+  const source = readFileSync(
+    new URL('../src/trading/backtest.mjs', import.meta.url),
+    'utf8',
+  );
+  assert.match(source, /c5-vol-scaled.*volatilityScaled/s);
+});

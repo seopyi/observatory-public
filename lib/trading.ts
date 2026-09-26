@@ -104,6 +104,12 @@ export type TradingSnapshot = {
     intervalSeconds: number;
     description: string;
   };
+  eventCoverage?: {
+    status: 'connected' | 'stale' | 'unavailable';
+    source: string;
+    checkedAt: string | null;
+    reason: string | null;
+  } | null;
   instruments?: MarketInstrument[];
   universe?: {
     status: string;
@@ -416,6 +422,13 @@ export type MarketInstrument = {
     adjustedClose: number;
     volume: number;
   }>;
+  intraday?: {
+    provider: string;
+    receivedAt: string;
+    delayNote: string;
+    oneMinute: IntradayBar[];
+    fiveMinute: IntradayBar[];
+  };
   name: string;
   currency: 'KRW' | 'USD';
   market: string;
@@ -461,4 +474,28 @@ export type MarketInstrument = {
     url: string | null;
     source: string;
   }>;
+  eventRisk?: {
+    status: 'unknown' | 'clear' | 'caution' | 'blocked';
+    policyVersion: string;
+    assessedAt: string;
+    reasons: string[];
+    officialItems: Array<{
+      id: string;
+      title: string;
+      url: string | null;
+      category: string;
+      corrected: boolean;
+      firstSeenAt: string;
+    }>;
+    unverifiedNewsCount: number;
+  };
+};
+
+export type IntradayBar = {
+  at: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
 };

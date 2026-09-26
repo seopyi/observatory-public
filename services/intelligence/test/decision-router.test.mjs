@@ -75,6 +75,17 @@ test('one failed validation gate keeps an otherwise perfect setup in review', ()
   assert.ok(result.reviewReasons.some((reason) => reason.includes('200개')));
 });
 
+test('unknown event coverage cannot enter auto paper even with validated performance', () => {
+  const result = routeTradeDecision({
+    instrument,
+    assessment,
+    risk,
+    strategyEvidence: qualified,
+    now,
+  });
+  assert.equal(result.route, DECISION_ROUTES.REVIEW);
+});
+
 test('a hard event block overrides score and validated performance', () => {
   const result = routeTradeDecision({
     instrument,

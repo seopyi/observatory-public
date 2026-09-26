@@ -115,6 +115,19 @@ export function decideRecommendation(state, command, now = Date.now()) {
     recommendation.closeReason = '추천 유효시간이 지나 선택을 적용하지 않았습니다.';
     return recommendation;
   }
+  if (command.verdict === 'approve') {
+    const instrument = (state.instruments ?? []).find(
+      (item) => item.symbol === recommendation.symbol,
+    );
+    const latestMinute = instrument?.intraday?.oneMinute?.at(-1);
+    const minuteAt = Date.parse(latestMinute?.at ?? '');
+    if (
+      !Number.isFinite(minuteAt) ||
+      now - minuteAt > 5 * 60_000 ||
+      minuteAt > now
+    )
+      throw new Error('5분 이내의 완성된 1분봉이 없어 승인할 수 없습니다.');
+  }
 
   const at = new Date(now).toISOString();
   recommendation.status =

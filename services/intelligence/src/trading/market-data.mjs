@@ -177,6 +177,69 @@ export function parseDailyBars(
     .sort((a, b) => a.date.localeCompare(b.date));
 }
 
+/** Completed regular-session one-minute bars. Missing minutes stay missing. */
+export function parseIntradayBars(history, regular, receivedAt) {
+  const rows = history?.indicators?.quote?.[0];
+  const seen = new Set();
+  return (history?.timestamp ?? [])
+    .map((timestamp, index) => ({
+      at: timestamp * 1000,
+      open: rows?.open?.[index],
+      high: rows?.high?.[index],
+      low: rows?.low?.[index],
+      close: rows?.close?.[index],
+      volume: rows?.volume?.[index],
+    }))
+    .filter((bar) => {
+      if (
+        bar.at < regular.start * 1000 ||
+        bar.at >= regular.end * 1000 ||
+        bar.at + 60_000 > receivedAt ||
+        seen.has(bar.at) ||
+        ![bar.open, bar.high, bar.low, bar.close].every(positive) ||
+        !Number.isFinite(bar.volume) ||
+        bar.volume < 0 ||
+        bar.high < Math.max(bar.open, bar.close, bar.low) ||
+        bar.low > Math.min(bar.open, bar.close, bar.high)
+      )
+        return false;
+      seen.add(bar.at);
+      return true;
+    })
+    .sort((a, b) => a.at - b.at)
+    .map((bar) => ({ ...bar, at: new Date(bar.at).toISOString() }));
+}
+
+/** Aggregate only five consecutive one-minute bars; never fill a missing minute. */
+export function aggregateFiveMinuteBars(oneMinute, sessionStart) {
+  const start = Date.parse(sessionStart);
+  if (!Number.isFinite(start)) return [];
+  const groups = new Map();
+  for (const bar of oneMinute) {
+    const at = Date.parse(bar.at);
+    if (!Number.isFinite(at) || at < start) continue;
+    const bucket = start + Math.floor((at - start) / 300_000) * 300_000;
+    const group = groups.get(bucket) ?? [];
+    group.push(bar);
+    groups.set(bucket, group);
+  }
+  return [...groups.entries()]
+    .sort(([a], [b]) => a - b)
+    .filter(([, bars]) => {
+      if (bars.length !== 5) return false;
+      const times = bars.map((bar) => Date.parse(bar.at)).sort((a, b) => a - b);
+      return times.every((time, index) => time === times[0] + index * 60_000);
+    })
+    .map(([bucket, bars]) => ({
+      at: new Date(bucket).toISOString(),
+      open: bars[0].open,
+      high: Math.max(...bars.map((bar) => bar.high)),
+      low: Math.min(...bars.map((bar) => bar.low)),
+      close: bars.at(-1).close,
+      volume: bars.reduce((sum, bar) => sum + bar.volume, 0),
+    }));
+}
+
 export function parseMarketData(
   dailyPayload,
   quotePayload,
@@ -232,6 +295,8 @@ export function parseMarketData(
         positive(bar.volume),
     )
     .at(-1);
+  const oneMinute = parseIntradayBars(current, regular, receivedAt);
+  const fiveMinute = aggregateFiveMinuteBars(oneMinute, iso(regular.start));
   // A small fraction of observed one-minute volume, not a claim about displayed depth.
   const availableQuantity =
     lastMinute && receivedAt - lastMinute.at <= (maxAgeSeconds + 120) * 1000
@@ -291,6 +356,13 @@ export function parseMarketData(
     },
     features: marketFeatures(bars, meta.regularMarketPrice),
     bars: bars.slice(-65),
+    intraday: {
+      provider: 'Yahoo Finance',
+      receivedAt: new Date(receivedAt).toISOString(),
+      delayNote: '공개 참고 분봉 · 지연·누락 가능 · 주문용 시세 아님',
+      oneMinute: oneMinute.slice(-420),
+      fiveMinute: fiveMinute.slice(-84),
+    },
     detail:
       state === 'closed'
         ? '정규장 종료 · 다음 개장 후 새 시세 대기'

@@ -974,6 +974,7 @@ export function updateMarketState(previous, frame, now = Date.now()) {
       );
     state.universe = frame.universe;
   }
+  if (frame.eventCoverage) state.eventCoverage = frame.eventCoverage;
   if (!state.comparison) {
     state.priceHistory ??= {};
     for (const item of frame.instruments) {

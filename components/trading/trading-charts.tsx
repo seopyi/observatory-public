@@ -19,7 +19,7 @@ const date = (n: number) =>
   new Date(n).toLocaleDateString('ko-KR', { month: 'numeric', day: 'numeric' });
 export function TradingCharts({ data }: { data: TradingSnapshot | null }) {
   const [selected, setSelected] = useState(''),
-    [range, setRange] = useState('observed'),
+    [range, setRange] = useState('5m'),
     [currency, setCurrency] = useState<'KRW' | 'USD'>('USD');
   const instrument =
     data?.instruments?.find((r) => r.symbol === selected) ??
@@ -29,12 +29,24 @@ export function TradingCharts({ data }: { data: TradingSnapshot | null }) {
     ? (data?.priceHistory?.[instrument.symbol] ?? [])
     : [];
   const points = (
-    range === 'observed'
-      ? live.map((r) => ({ at: Date.parse(r.at), price: r.price }))
-      : (instrument?.bars?.map((r) => ({
+    range === '1m'
+      ? (instrument?.intraday?.oneMinute.map((r) => ({
+          ...r,
           at: Date.parse(r.at),
           price: r.close,
         })) ?? [])
+      : range === '5m'
+        ? (instrument?.intraday?.fiveMinute.map((r) => ({
+            ...r,
+            at: Date.parse(r.at),
+            price: r.close,
+          })) ?? [])
+        : range === 'observed'
+          ? live.map((r) => ({ at: Date.parse(r.at), price: r.price }))
+          : (instrument?.bars?.map((r) => ({
+              at: Date.parse(r.at),
+              price: r.close,
+            })) ?? [])
   ).filter((r) => Number.isFinite(r.at) && r.price > 0);
   const account = data?.accounts.find((r) => r.currency === currency);
   const returnPct =
@@ -48,6 +60,11 @@ export function TradingCharts({ data }: { data: TradingSnapshot | null }) {
   const orders =
     data?.orders.filter((o) => o.symbol === instrument?.symbol) ?? [];
   const position = data?.positions.find((p) => p.symbol === instrument?.symbol);
+  const recommendation = data?.recommendations?.find(
+    (item) =>
+      item.symbol === instrument?.symbol &&
+      ['pending', 'held', 'approved_pending_revalidation'].includes(item.status),
+  );
   return (
     <section className="trading-panel trading-market-panel">
       <div className="trading-panel-heading">
@@ -76,6 +93,18 @@ export function TradingCharts({ data }: { data: TradingSnapshot | null }) {
             </select>
             <div className="trading-chart-tabs">
               <button
+                aria-pressed={range === '1m'}
+                onClick={() => setRange('1m')}
+              >
+                1분
+              </button>
+              <button
+                aria-pressed={range === '5m'}
+                onClick={() => setRange('5m')}
+              >
+                5분
+              </button>
+              <button
                 aria-pressed={range === 'observed'}
                 onClick={() => setRange('observed')}
               >
@@ -100,7 +129,7 @@ export function TradingCharts({ data }: { data: TradingSnapshot | null }) {
             <span>
               {range === 'daily'
                 ? '확정 일별 종가'
-                : `${points.length}개 관측점 · ${instrument?.state === 'closed' ? '장 종료' : instrument?.state === 'ready' ? '시세 수신' : '새 시세 확인 필요'}`}
+                : `${points.length}개 ${range === '1m' ? '완성 1분봉' : range === '5m' ? '완성 5분봉' : '관측점'} · ${instrument?.state === 'closed' ? '장 종료' : instrument?.state === 'ready' ? '시세 수신' : '새 시세 확인 필요'}`}
             </span>
           </div>
           <div className="trading-chart-canvas">
@@ -182,6 +211,40 @@ export function TradingCharts({ data }: { data: TradingSnapshot | null }) {
                     label={{ value: '손절선', fill: '#f58c8c', fontSize: 12 }}
                   />
                 )}
+                {range !== 'daily' && recommendation?.plan && (
+                  <>
+                    <ReferenceLine
+                      y={recommendation.plan.entryPrice}
+                      stroke="#e4bd70"
+                      strokeDasharray="3 3"
+                      label={{
+                        value: '추천 판단가',
+                        fill: '#e4bd70',
+                        fontSize: 11,
+                      }}
+                    />
+                    <ReferenceLine
+                      y={recommendation.plan.stopPrice}
+                      stroke="#f58c8c"
+                      strokeDasharray="4 4"
+                      label={{
+                        value: '추천 손절',
+                        fill: '#f58c8c',
+                        fontSize: 11,
+                      }}
+                    />
+                    <ReferenceLine
+                      y={recommendation.plan.targetPrice}
+                      stroke="#73d8b2"
+                      strokeDasharray="4 4"
+                      label={{
+                        value: '추천 목표',
+                        fill: '#73d8b2',
+                        fontSize: 11,
+                      }}
+                    />
+                  </>
+                )}
               </LineChart>
             ) : (
               <div className="trading-empty compact">
@@ -197,7 +260,8 @@ export function TradingCharts({ data }: { data: TradingSnapshot | null }) {
             {instrument?.at
               ? new Date(instrument.at).toLocaleString('ko-KR')
               : '미수신'}{' '}
-            · 출처 Yahoo Finance · 매수·매도 표시와 손절선은 주 모의계좌 기준
+            · 출처 Yahoo Finance · 공개 참고 분봉은 지연·누락 가능 · 추천선은
+            shadow 판단 기준
           </p>
         </div>
         <div className="trading-chart-block">

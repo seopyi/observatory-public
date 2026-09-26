@@ -156,7 +156,12 @@ export function routeTradeDecision({
   let route;
   if (hardBlocks.length) route = DECISION_ROUTES.BLOCK;
   else if (!assessment?.eligible) route = DECISION_ROUTES.WATCH;
-  else if (qualification.qualified && score >= 80 && risk?.maxQuantity > 0)
+  else if (
+    qualification.qualified &&
+    score >= 80 &&
+    risk?.maxQuantity > 0 &&
+    eventStatus === 'clear'
+  )
     route = DECISION_ROUTES.AUTO_PAPER;
   else route = DECISION_ROUTES.REVIEW;
 

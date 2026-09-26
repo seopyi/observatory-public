@@ -146,6 +146,7 @@ function publicInstrument(instrument) {
     selectionReason: instrument.selectionReason,
     // Keep every daily chart point, using the two values the chart reads.
     bars: instrument.bars?.map(({ at, close }) => ({ at, close })),
+    intraday: instrument.intraday,
     indicators: instrument.indicators,
     assessment: instrument.assessment,
     features: instrument.features && {
@@ -155,6 +156,7 @@ function publicInstrument(instrument) {
       extensionAtr: instrument.features.extensionAtr,
     },
     relatedNews: instrument.relatedNews,
+    eventRisk: instrument.eventRisk,
   };
 }
 
@@ -270,6 +272,7 @@ export function buildMarketTradingView(
     ),
     config: state.config,
     marketData: state.marketData,
+    eventCoverage: state.eventCoverage ?? null,
     universe: state.universe,
     instruments: state.instruments?.map(publicInstrument),
     benchmarks: state.benchmarks?.map(publicBenchmark),

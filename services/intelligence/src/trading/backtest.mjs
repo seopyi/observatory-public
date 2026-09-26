@@ -414,7 +414,13 @@ export async function runBacktest(
       : strategy === SWING_STRATEGY
         ? SWING_CONFIG
         : MARKET_CONFIG;
-  state.config = { ...preset, ...config };
+  // C5 is C1's names with a different size. The rule lives in planRisk behind
+  // this flag, and nothing else switches it on - without this line the two
+  // candidates run identically and the comparison measures nothing. The design
+  // period caught exactly that: both returned 255 fills and -1.99%.
+  const candidatePreset =
+    strategy === 'c5-vol-scaled' ? { volatilityScaled: 1 } : {};
+  state.config = { ...preset, ...candidatePreset, ...config };
   state.retainFullLedger = true;
   if (strategy) {
     state.strategySelection = strategy;
