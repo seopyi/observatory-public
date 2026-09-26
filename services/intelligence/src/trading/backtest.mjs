@@ -434,7 +434,11 @@ export async function runBacktest(
   // Comparison ledgers multiply the work and answer a different question.
   state.comparisons = {};
   const limitations = new Set([
-    '상장폐지 종목은 일봉이 없어 후보에서 빠집니다. 생존편향으로 결과가 실제보다 좋게 나옵니다.',
+    // Stated per source: claiming survivorship bias on a source that has none,
+    // or denying it on one that does, both mislead the reader of the result.
+    spec.survivorshipFree
+      ? '지수는 기존 공급자 자료를 사용합니다. 종목은 거래소 자료이며 상장폐지 종목을 포함합니다.'
+      : '상장폐지 종목은 일봉이 없어 후보에서 빠집니다. 생존편향으로 결과가 실제보다 좋게 나옵니다.',
     '결정은 당일 종가, 체결은 다음 거래일 시가로 재생합니다. 장중 호가·체결 흐름은 재현하지 않습니다.',
     '일봉에는 호가 잔량이 없어 당일 거래량의 1%를 체결 상한으로 둡니다.',
     '업종은 현재 등록된 값이며 과거 재분류는 반영되지 않습니다.',
@@ -477,10 +481,25 @@ export async function runBacktest(
     for (const line of universe.limitations) limitations.add(line);
     const symbols = trackedSymbols(universe.candidates, state);
     const registry = await readSymbolRegistry(pool, symbols);
-    const barsBySymbol = await loadBars(pool, symbols, {
+    // The exchange board carries listed shares, not index levels, so an index
+    // asked for there comes back empty and every instrument then fails the
+    // "stock and index dated alike" check - which is how a krx replay silently
+    // takes no trades at all. Indices are not subject to survivorship anyway:
+    // an index does not delist. So they keep coming from the provider series
+    // while the shares come from the exchange.
+    const indexSymbols = symbols.filter((symbol) => symbol.startsWith('^'));
+    const shareSymbols = symbols.filter((symbol) => !symbol.startsWith('^'));
+    const barsBySymbol = await loadBars(pool, shareSymbols, {
       upTo: nextSessionDate,
       source,
     });
+    if (indexSymbols.length) {
+      const indexBars = await loadBars(pool, indexSymbols, {
+        upTo: nextSessionDate,
+        source: 'provider',
+      });
+      for (const [symbol, bars] of indexBars) barsBySymbol.set(symbol, bars);
+    }
     for (const { now, frame } of buildSessionFrames({
       sessionDate,
       registry,

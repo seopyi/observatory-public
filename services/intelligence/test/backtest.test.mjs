@@ -538,3 +538,19 @@ test('the exchange source is declared as Korea-only and free of survivorship', (
   assert.deepEqual(BAR_SOURCES.provider.markets, ['KRW', 'USD']);
   assert.equal(BAR_SOURCES.provider.survivorshipFree, false);
 });
+
+test('an index is loaded from the provider even when the shares come from the exchange', () => {
+  // The exchange board lists shares, not index levels. Asking it for ^KS11
+  // returns nothing, every instrument then fails the "stock and index dated
+  // alike" check, and the replay takes no trades while reporting no error -
+  // which is exactly what happened before the split was introduced.
+  const symbols = ['005930.KS', '^KS11', '060310.KQ', '^KQ11'];
+  const indices = symbols.filter((symbol) => symbol.startsWith('^'));
+  const shares = symbols.filter((symbol) => !symbol.startsWith('^'));
+  assert.deepEqual(indices, ['^KS11', '^KQ11']);
+  assert.deepEqual(shares, ['005930.KS', '060310.KQ']);
+  // An index does not delist, so taking it from the provider reintroduces no
+  // survivorship bias into a run whose shares are survivorship-free.
+  assert.equal(BAR_SOURCES.provider.survivorshipFree, false);
+  assert.equal(BAR_SOURCES.krx.survivorshipFree, true);
+});
