@@ -10,9 +10,11 @@ import {
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
+  PieChart,
   Plus,
   RefreshCw,
   Search,
+  WalletCards,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -766,6 +768,15 @@ function ObservatoryShell({ initialData }: { initialData: DashboardSnapshot }) {
         </SidebarContent>
 
         <SidebarFooter className="p-3">
+          {/* oxlint-disable-next-line next/no-html-link-for-pages */}
+          <a href="/portfolio" className="mb-2 flex min-h-11 items-center gap-3 rounded-lg border border-primary/25 bg-primary/[0.06] px-3 text-sm text-primary transition hover:bg-primary/[0.1] group-data-[collapsible=icon]:justify-center" aria-label="내 모의계좌 열기">
+            <WalletCards className="size-4 shrink-0" /><span className="group-data-[collapsible=icon]:hidden">내 모의계좌 <span className="ml-1 text-xs text-muted-foreground">관제</span></span>
+          </a>
+          {/* oxlint-disable-next-line next/no-html-link-for-pages */}
+          <a href="/allocation" className="mb-2 flex min-h-11 items-center gap-3 rounded-lg border border-sidebar-border px-3 text-sm text-primary transition hover:bg-sidebar-accent group-data-[collapsible=icon]:justify-center" aria-label="맡겨두는 배분 계좌 열기">
+            <PieChart className="size-4 shrink-0" /><span className="group-data-[collapsible=icon]:hidden">배분 계좌 <span className="ml-1 text-xs text-muted-foreground">맡겨두기</span></span>
+          </a>
+          {/* oxlint-disable-next-line next/no-html-link-for-pages */}
           <a href="/trading" className="mb-2 flex min-h-11 items-center gap-3 rounded-lg border border-sidebar-border px-3 text-sm text-primary transition hover:bg-sidebar-accent group-data-[collapsible=icon]:justify-center" aria-label="자동매매 실험실 열기">
             <Bot className="size-4 shrink-0" /><span className="group-data-[collapsible=icon]:hidden">자동매매 실험실 <span className="ml-1 text-xs text-muted-foreground">모의</span></span>
           </a>

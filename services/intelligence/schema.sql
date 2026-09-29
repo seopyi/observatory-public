@@ -282,3 +282,48 @@ CREATE TABLE IF NOT EXISTS krx_daily_progress (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY (session_date, market)
 );
+
+-- The full OpenDART list for listed companies, pulled by month for research.
+-- Kept apart from intelligence_items: the live collector keeps only the newest
+-- hundred per poll, and mixing a complete history into it would make the live
+-- event-risk feed look better covered than it is.
+CREATE TABLE IF NOT EXISTS dart_disclosures (
+  rcept_no TEXT PRIMARY KEY,
+  rcept_dt DATE NOT NULL,
+  corp_code TEXT NOT NULL,
+  corp_name TEXT NOT NULL,
+  corp_cls TEXT NOT NULL,
+  stock_code TEXT,
+  report_nm TEXT NOT NULL,
+  flr_nm TEXT,
+  rm TEXT,
+  fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS dart_disclosures_by_date
+  ON dart_disclosures (rcept_dt, corp_cls);
+
+-- One row per month and market so an interrupted pull resumes at the month it
+-- stopped in. A month is done only when every page it announced was stored.
+CREATE TABLE IF NOT EXISTS dart_backfill_progress (
+  month DATE NOT NULL,
+  corp_cls TEXT NOT NULL,
+  state TEXT NOT NULL,
+  total_count INTEGER,
+  pages INTEGER,
+  detail TEXT,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (month, corp_cls)
+);
+
+-- Daily prices for asset-allocation research: ETFs and FX the stock engine
+-- never trades. Kept out of market_daily_bars so stock replays, which read that
+-- table's symbols as their universe, never pick these up.
+CREATE TABLE IF NOT EXISTS research_daily_prices (
+  symbol TEXT NOT NULL,
+  session_date DATE NOT NULL,
+  currency TEXT NOT NULL,
+  close DOUBLE PRECISION NOT NULL,
+  adjusted_close DOUBLE PRECISION NOT NULL,
+  fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (symbol, session_date)
+);

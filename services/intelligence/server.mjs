@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { loadConfig, publicConfig } from './src/config.mjs';
 import { createPool, initializeSchema, waitForDatabase } from './src/db.mjs';
@@ -6,16 +7,37 @@ import { registerSources } from './src/collector.mjs';
 import { sourceRegistry } from './src/sources.mjs';
 import { prioritizeMetricRows } from './src/metric-order.mjs';
 import { initializeTrading, readTrading } from './src/trading/store.mjs';
-import { initializeMarketTrading, readMarketTrading, commandMarketTrading, createMarketRunner } from './src/trading/market-store.mjs';
-import { createUniverseRunner, searchUniverse } from './src/trading/universe-store.mjs';
+import {
+  initializeMarketTrading,
+  readMarketTrading,
+  commandMarketTrading,
+  commandBrokerPaper,
+  createMarketRunner,
+  updateBrokerPaperReadiness,
+  refreshBrokerPaperState,
+} from './src/trading/market-store.mjs';
+import {
+  createUniverseRunner,
+  searchUniverse,
+} from './src/trading/universe-store.mjs';
 import { sendConditionalJson } from './src/lib/conditional-json.mjs';
+import {
+  createKisPaperAdapter,
+  createKisPaperReadinessProbe,
+  kisPaperFailureCode,
+} from './src/trading/kis-paper-adapter.mjs';
+import { createBrokerPaperOrderRunner } from './src/trading/broker-paper-orchestrator.mjs';
+import { loadResearchMarket } from './src/trading/allocation-store.mjs';
+import { allocationPaperView } from './src/trading/allocation-paper.mjs';
 
 const config = loadConfig();
 const pool = createPool(config.databaseUrl);
 const sources = sourceRegistry();
 let tradingTimer;
 let universeTimer;
+let brokerPaperTimer;
 let tradingTickBusy = false;
+let brokerPaperTickBusy = false;
 const allowedActions = new Set([
   'signal_marked',
   'signal_saved',
@@ -91,6 +113,64 @@ function limit(value, fallback) {
     ? Math.max(1, Math.min(500, parsed))
     : fallback;
 }
+
+// The allocation account replays the study's simulation over stored daily
+// prices. Those change a few times a day, so one load serves ten minutes.
+let allocationCache = null;
+async function allocationMarket() {
+  if (!allocationCache || Date.now() - allocationCache.at > 10 * 60_000)
+    allocationCache = { at: Date.now(), market: await loadResearchMarket(pool) };
+  return allocationCache.market;
+}
+
+// What the pre-registered study measured, shown beside the forward record so
+// the two are read together. Missing files leave the forward record alone.
+let allocationStudy;
+async function allocationStudySummary() {
+  if (allocationStudy !== undefined) return allocationStudy;
+  const read = async (name) => {
+    try {
+      return JSON.parse(
+        await readFile(new URL(`./data/${name}`, import.meta.url), 'utf8'),
+      );
+    } catch {
+      return null;
+    }
+  };
+  const evaluation = await read('allocation-evaluation-2026-09-29.json');
+  const holdout = await read('allocation-holdout-2026-09-29.json');
+  const pick = (result) =>
+    result && {
+      cagr: result.cagr,
+      vol: result.vol,
+      maxDrawdown: result.maxDrawdown,
+      worstYear: result.worstYear,
+      longestRecoveryDays: result.longestRecoveryDays,
+    };
+  allocationStudy = evaluation && {
+    document: 'docs/allocation-study-2026-09-29.md',
+    from: evaluation.from,
+    to: evaluation.to,
+    chosen: evaluation.verdict?.chosen,
+    results: Object.fromEntries(
+      ['A4', 'B3', 'B1'].map((id) => [id, pick(evaluation.results?.[id])]),
+    ),
+    holdout: holdout && {
+      from: holdout.from,
+      to: holdout.to,
+      A4: pick(holdout.results?.A4),
+    },
+  };
+  return allocationStudy;
+}
+
+const seoulToday = () =>
+  new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Seoul',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
 
 function sendJson(response, status, payload, origin) {
   const body = JSON.stringify(payload);
@@ -180,7 +260,7 @@ function byMetric(rows) {
 function percentChange(current, previous) {
   if (!Number.isFinite(current) || !Number.isFinite(previous) || previous === 0)
     return null;
-  return ((current / previous) - 1) * 100;
+  return (current / previous - 1) * 100;
 }
 
 function priorNear(points, targetDate) {
@@ -213,20 +293,22 @@ function assetFromPoints(definition, points) {
     points,
     new Date(latest.at.valueOf() - 30 * 86_400_000),
   );
-  const dayChange = definition.changeMode === 'basis-points'
-    ? prior
-      ? (latest.value - prior.value) * 100
-      : null
-    : prior
-      ? percentChange(latest.value, prior.value)
-      : null;
-  const monthChange = definition.changeMode === 'basis-points'
-    ? monthPrior
-      ? (latest.value - monthPrior.value) * 100
-      : null
-    : monthPrior
-      ? percentChange(latest.value, monthPrior.value)
-      : null;
+  const dayChange =
+    definition.changeMode === 'basis-points'
+      ? prior
+        ? (latest.value - prior.value) * 100
+        : null
+      : prior
+        ? percentChange(latest.value, prior.value)
+        : null;
+  const monthChange =
+    definition.changeMode === 'basis-points'
+      ? monthPrior
+        ? (latest.value - monthPrior.value) * 100
+        : null
+      : monthPrior
+        ? percentChange(latest.value, monthPrior.value)
+        : null;
   const suffix = definition.changeMode === 'basis-points' ? 'bp' : '%';
   return {
     id: definition.key,
@@ -309,7 +391,8 @@ function calculatedPoints(points, calculation) {
           .find((candidate) => {
             const months =
               (point.at.getUTCFullYear() - candidate.at.getUTCFullYear()) * 12 +
-              point.at.getUTCMonth() - candidate.at.getUTCMonth();
+              point.at.getUTCMonth() -
+              candidate.at.getUTCMonth();
             return months >= 12;
           });
         return yearAgo
@@ -324,7 +407,8 @@ function calculatedPoints(points, calculation) {
 function macroValue(value, unit) {
   if (!Number.isFinite(value)) return '—';
   if (unit === '%') return `${value.toFixed(1)}%`;
-  if (unit === '천 명') return `${value > 0 ? '+' : ''}${Math.round(value).toLocaleString('ko-KR')}천 명`;
+  if (unit === '천 명')
+    return `${value > 0 ? '+' : ''}${Math.round(value).toLocaleString('ko-KR')}천 명`;
   return value.toLocaleString('ko-KR', { maximumFractionDigits: 2 });
 }
 
@@ -348,14 +432,13 @@ function macroIndicatorsFromRows(grouped) {
       numericValue: latest.value,
       previousNumericValue: previous?.value ?? null,
       unit: latest.row.unit ?? '',
-      direction:
-        !Number.isFinite(delta)
-          ? 'unknown'
-          : Math.abs(delta) < 0.0001
-            ? 'flat'
-            : delta > 0
-              ? 'up'
-              : 'down',
+      direction: !Number.isFinite(delta)
+        ? 'unknown'
+        : Math.abs(delta) < 0.0001
+          ? 'flat'
+          : delta > 0
+            ? 'up'
+            : 'down',
       asOf: latest.at.toISOString(),
       source: latest.row.source_name,
       url: latest.row.canonical_url,
@@ -572,7 +655,8 @@ async function snapshot(url) {
     const indicator = metadata.indicatorKey
       ? macroByKey.get(metadata.indicatorKey)
       : null;
-    const releaseAt = row.starts_at?.toISOString() ?? row.last_seen_at.toISOString();
+    const releaseAt =
+      row.starts_at?.toISOString() ?? row.last_seen_at.toISOString();
     const upcoming = new Date(releaseAt).valueOf() > now;
     const linkedActualAvailable =
       !upcoming && indicatorAvailableForEvent(indicator, metadata);
@@ -586,7 +670,9 @@ async function snapshot(url) {
           ? indicator?.previous
           : null);
     const consensus = metadata.consensus ?? null;
-    const actualNumber = Number.parseFloat(String(actual ?? '').replace(/[^\d.-]/g, ''));
+    const actualNumber = Number.parseFloat(
+      String(actual ?? '').replace(/[^\d.-]/g, ''),
+    );
     const consensusNumber = Number.parseFloat(
       String(consensus ?? '').replace(/[^\d.-]/g, ''),
     );
@@ -606,12 +692,11 @@ async function snapshot(url) {
       consensus,
       actual,
       unit: metadata.unit ?? indicator?.unit ?? null,
-      status:
-        upcoming
-          ? 'upcoming'
-          : actual != null
-            ? 'released'
-            : 'awaiting-data',
+      status: upcoming
+        ? 'upcoming'
+        : actual != null
+          ? 'released'
+          : 'awaiting-data',
       surprise:
         Number.isFinite(actualNumber) && Number.isFinite(consensusNumber)
           ? Math.abs(difference) < 0.0001
@@ -758,13 +843,40 @@ const server = createServer(async (request, response) => {
     `http://${request.headers.host ?? 'localhost'}`,
   );
   try {
+    if (url.pathname === '/v1/allocation' && request.method === 'GET') {
+      sendJson(
+        response,
+        200,
+        allocationPaperView(await allocationMarket(), {
+          amount: Number(url.searchParams.get('amount') ?? 1_000_000),
+          today: seoulToday(),
+          study: await allocationStudySummary(),
+        }),
+        origin,
+      );
+      return;
+    }
     if (url.pathname === '/v1/trading/universe' && request.method === 'GET') {
-      sendJson(response, 200, await searchUniverse(pool,url.searchParams), origin);return;
+      sendJson(
+        response,
+        200,
+        await searchUniverse(pool, url.searchParams),
+        origin,
+      );
+      return;
     }
     if (url.pathname === '/v1/trading') {
       if (request.method === 'POST') {
-        if (request.headers.origin && request.headers.origin !== config.allowedOrigin) {
-          sendJson(response, 403, { error: '허용되지 않은 요청 출처입니다.' }, origin);
+        if (
+          request.headers.origin &&
+          request.headers.origin !== config.allowedOrigin
+        ) {
+          sendJson(
+            response,
+            403,
+            { error: '허용되지 않은 요청 출처입니다.' },
+            origin,
+          );
           return;
         }
         if (!request.headers['content-type']?.includes('application/json')) {
@@ -772,19 +884,44 @@ const server = createServer(async (request, response) => {
           return;
         }
         try {
-          if (url.searchParams.get('mode') === 'simulation') throw new Error('이전 가상 시나리오는 읽기 전용으로 보관됩니다.');
-          await commandMarketTrading(pool, await readJson(request));
+          if (url.searchParams.get('mode') === 'simulation')
+            throw new Error('이전 가상 시나리오는 읽기 전용으로 보관됩니다.');
+          const command = await readJson(request);
+          if (
+            [
+              'broker_baseline',
+              'broker_release_kill_switch',
+              'broker_resolve_unknown_cancel',
+            ].includes(command?.action)
+          )
+            await commandBrokerPaper(pool, command);
+          else await commandMarketTrading(pool, command);
         } catch (error) {
-          sendJson(response, String(error?.message) === 'request_too_large' ? 413 : 400,
-            { error: String(error?.message ?? '모의매매 요청을 처리하지 못했습니다.').slice(0, 200) }, origin);
+          sendJson(
+            response,
+            String(error?.message) === 'request_too_large' ? 413 : 400,
+            {
+              error: String(
+                error?.message ?? '모의매매 요청을 처리하지 못했습니다.',
+              ).slice(0, 200),
+            },
+            origin,
+          );
           return;
         }
       } else if (request.method !== 'GET') {
-        sendJson(response, 405, { error: '지원하지 않는 요청 방식입니다.' }, origin);
+        sendJson(
+          response,
+          405,
+          { error: '지원하지 않는 요청 방식입니다.' },
+          origin,
+        );
         return;
       }
-      const trading = url.searchParams.get('mode') === 'simulation'
-        ? await readTrading(pool) : await readMarketTrading(pool);
+      const trading =
+        url.searchParams.get('mode') === 'simulation'
+          ? await readTrading(pool)
+          : await readMarketTrading(pool);
       sendConditionalJson(request, response, trading, origin);
       return;
     }
@@ -832,26 +969,105 @@ async function start() {
   await initializeSchema(pool);
   await registerSources(pool, sources);
   await initializeTrading(pool);
+  // Restore the durable market ledger and serve it before any external broker
+  // probe. KIS can legitimately be slow or unavailable; that must close the
+  // broker submission gate, not make the whole dashboard unreachable.
   await initializeMarketTrading(pool);
   const runMarket = createMarketRunner(pool);
   const runUniverse = createUniverseRunner(pool);
-  universeTimer = setInterval(() => { void runUniverse(); }, 5000);
+  universeTimer = setInterval(() => {
+    void runUniverse();
+  }, 5000);
   void runUniverse();
   tradingTimer = setInterval(async () => {
     if (tradingTickBusy) return;
     tradingTickBusy = true;
-    try { await runMarket(); }
-    catch { process.stderr.write('[paper] Cycle failed; no partial changes committed.\n'); }
-    finally { tradingTickBusy = false; }
+    try {
+      await runMarket();
+    } catch {
+      process.stderr.write(
+        '[paper] Cycle failed; no partial changes committed.\n',
+      );
+    } finally {
+      tradingTickBusy = false;
+    }
   }, 1000);
   server.listen(config.port, config.host, () => {
     process.stdout.write(`[api] listening on ${config.host}:${config.port}\n`);
   });
+  const kisPaperAdapter = config.kisPaper.credentialsConfigured
+    ? createKisPaperAdapter({
+        ...config.kisPaper,
+        timeoutMs: config.fetchTimeoutMs,
+      })
+    : null;
+  const probeBrokerPaper = createKisPaperReadinessProbe({
+    ...config.kisPaper,
+    timeoutMs: config.fetchTimeoutMs,
+    adapter: kisPaperAdapter,
+  });
+  const brokerPaperReadiness = await probeBrokerPaper();
+  await initializeMarketTrading(pool, { brokerPaperReadiness });
+  const runBrokerPaperOrder = kisPaperAdapter
+    ? createBrokerPaperOrderRunner(pool, kisPaperAdapter)
+    : null;
+  const refreshBrokerPaperReadiness = async (readiness) => {
+    if (!kisPaperAdapter) return false;
+    if (!readiness.brokerConnected || !readiness.approvedMarketData) {
+      await updateBrokerPaperReadiness(pool, {
+        ...readiness,
+        accountReadReady: false,
+        accountErrorCode: null,
+      });
+      return false;
+    }
+    try {
+      await refreshBrokerPaperState(pool, kisPaperAdapter);
+    } catch (error) {
+      await updateBrokerPaperReadiness(pool, {
+        ...readiness,
+        accountReadReady: false,
+        accountErrorCode: kisPaperFailureCode(error),
+      });
+      return false;
+    }
+    await updateBrokerPaperReadiness(pool, {
+      ...readiness,
+      accountReadReady: true,
+      accountErrorCode: null,
+    });
+    await runBrokerPaperOrder().catch(() => undefined);
+    return true;
+  };
+  if (kisPaperAdapter) await refreshBrokerPaperReadiness(brokerPaperReadiness);
+  if (config.kisPaper.credentialsConfigured) {
+    brokerPaperTimer = setInterval(async () => {
+      if (brokerPaperTickBusy) return;
+      brokerPaperTickBusy = true;
+      try {
+        const readiness = await probeBrokerPaper();
+        await refreshBrokerPaperReadiness(readiness);
+      } catch (error) {
+        await updateBrokerPaperReadiness(pool, {
+          ...brokerPaperReadiness,
+          checkedAt: new Date().toISOString(),
+          approvedMarketData: false,
+          brokerConnected: false,
+          accountReadReady: false,
+          connectionErrorCode: kisPaperFailureCode(error),
+          accountErrorCode: null,
+        }).catch(() => undefined);
+      } finally {
+        brokerPaperTickBusy = false;
+      }
+    }, 60_000);
+  }
 }
 
 async function stop() {
   clearInterval(tradingTimer);
   clearInterval(universeTimer);
+  clearInterval(brokerPaperTimer);
   server.close();
   await pool.end();
 }

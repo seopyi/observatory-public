@@ -6,7 +6,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
-COPY schema.sql server.mjs worker.mjs backfill.mjs backtest.mjs regime-history.mjs      krx-backfill.mjs krx-gap.mjs disclosure-eval.mjs ./
+COPY schema.sql server.mjs worker.mjs backfill.mjs backtest.mjs regime-history.mjs      krx-backfill.mjs krx-gap.mjs disclosure-eval.mjs kis-preflight.mjs      kis-paper-rehearsal.mjs dart-backfill.mjs disclosure-event-study.mjs allocation-prices.mjs allocation-backtest.mjs ./
 COPY src ./src
 COPY data ./data
 

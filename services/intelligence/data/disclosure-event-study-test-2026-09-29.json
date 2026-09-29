@@ -1,0 +1,754 @@
+{
+  "period": "test",
+  "from": "2024-01-01",
+  "to": "2025-12-31",
+  "years": [
+    "2024",
+    "2025"
+  ],
+  "excluded": {
+    "liquidity": 38193,
+    "duplicate": 59769,
+    "category": 31999,
+    "amendment": 33526,
+    "not_common_stock": 3660,
+    "price": 6059,
+    "untradable": 3241,
+    "history": 406,
+    "beyond_period": 7789
+  },
+  "summaries": [
+    {
+      "category": "dilution",
+      "control": false,
+      "events": 2431,
+      "entered": 2290,
+      "untradable": 141,
+      "stoppedTrading": 0,
+      "gross": {
+        "mean": -0.005483948709626174,
+        "se": 0.0024549486080745597,
+        "t": -2.2338344239015613,
+        "clusters": 461
+      },
+      "net": {
+        "mean": -0.010983948709626162,
+        "se": 0.0024549486080745597,
+        "t": -4.474207188492219,
+        "clusters": 461
+      },
+      "netDouble": -0.016483948709626172,
+      "byYear": {
+        "2024": -0.008303348388710129,
+        "2025": -0.002813190850357871
+      },
+      "horizons": {
+        "1": {
+          "mean": -0.00526512146796816,
+          "se": 0.0011405617963040596,
+          "t": -4.616252696723277,
+          "clusters": 461
+        },
+        "5": {
+          "mean": -0.005483948709626174,
+          "se": 0.0024549486080745597,
+          "t": -2.2338344239015613,
+          "clusters": 461
+        },
+        "20": {
+          "mean": -0.0239614462130225,
+          "se": 0.004231987692139496,
+          "t": -5.661983908301186,
+          "clusters": 461
+        }
+      },
+      "topSymbol": "299660",
+      "topShare": 0.02422193694251145,
+      "buyChecks": {
+        "events": true,
+        "netPositive": false,
+        "everyYear": false,
+        "doubleCost": false,
+        "concentration": true
+      },
+      "riskChecks": {
+        "events": true,
+        "grossNegative": false,
+        "everyYear": true
+      },
+      "buyPass": false,
+      "riskPass": false
+    },
+    {
+      "category": "buyback",
+      "control": false,
+      "events": 1574,
+      "entered": 1497,
+      "untradable": 77,
+      "stoppedTrading": 0,
+      "gross": {
+        "mean": 0.001729168768725698,
+        "se": 0.002611722141389017,
+        "t": 0.6620799132200402,
+        "clusters": 438
+      },
+      "net": {
+        "mean": -0.0037708312312742915,
+        "se": 0.002611722141389017,
+        "t": -1.4438102627827072,
+        "clusters": 438
+      },
+      "netDouble": -0.009270831231274302,
+      "byYear": {
+        "2024": 0.001543266153347152,
+        "2025": 0.001936339903660267
+      },
+      "horizons": {
+        "1": {
+          "mean": -0.00009259805836454677,
+          "se": 0.0009919687337557144,
+          "t": -0.09334775907095302,
+          "clusters": 438
+        },
+        "5": {
+          "mean": 0.001729168768725698,
+          "se": 0.002611722141389017,
+          "t": 0.6620799132200402,
+          "clusters": 438
+        },
+        "20": {
+          "mean": -0.005369790684783854,
+          "se": 0.004237572844683665,
+          "t": -1.2671854577132842,
+          "clusters": 438
+        }
+      },
+      "topSymbol": "011080",
+      "topShare": 0.03872937507489969,
+      "buyChecks": {
+        "events": true,
+        "netPositive": false,
+        "everyYear": false,
+        "doubleCost": false,
+        "concentration": true
+      },
+      "riskChecks": {
+        "events": true,
+        "grossNegative": false,
+        "everyYear": false
+      },
+      "buyPass": false,
+      "riskPass": false
+    },
+    {
+      "category": "contract",
+      "control": false,
+      "events": 1535,
+      "entered": 1478,
+      "untradable": 57,
+      "stoppedTrading": 0,
+      "gross": {
+        "mean": -0.0050587038090625465,
+        "se": 0.0026847708087745946,
+        "t": -1.8842218458757312,
+        "clusters": 425
+      },
+      "net": {
+        "mean": -0.010558703809062526,
+        "se": 0.0026847708087745946,
+        "t": -3.93281384561903,
+        "clusters": 425
+      },
+      "netDouble": -0.016058703809062547,
+      "byYear": {
+        "2024": -0.004437449264335754,
+        "2025": -0.005648813666850523
+      },
+      "horizons": {
+        "1": {
+          "mean": -0.005781276209790641,
+          "se": 0.0010653350751995759,
+          "t": -5.426720986078111,
+          "clusters": 425
+        },
+        "5": {
+          "mean": -0.0050587038090625465,
+          "se": 0.0026847708087745946,
+          "t": -1.8842218458757312,
+          "clusters": 425
+        },
+        "20": {
+          "mean": -0.003082896173933455,
+          "se": 0.004802159962894518,
+          "t": -0.6419811496814923,
+          "clusters": 425
+        }
+      },
+      "topSymbol": "097230",
+      "topShare": 0.04145057839773942,
+      "buyChecks": {
+        "events": true,
+        "netPositive": false,
+        "everyYear": false,
+        "doubleCost": false,
+        "concentration": true
+      },
+      "riskChecks": {
+        "events": true,
+        "grossNegative": false,
+        "everyYear": true
+      },
+      "buyPass": false,
+      "riskPass": false
+    },
+    {
+      "category": "contractCancel",
+      "control": false,
+      "events": 396,
+      "entered": 381,
+      "untradable": 15,
+      "stoppedTrading": 0,
+      "gross": {
+        "mean": -0.00677171320381467,
+        "se": 0.004139160219363729,
+        "t": -1.6360113754803185,
+        "clusters": 239
+      },
+      "net": {
+        "mean": -0.012271713203814672,
+        "se": 0.004139160219363729,
+        "t": -2.9647833264354957,
+        "clusters": 239
+      },
+      "netDouble": -0.017771713203814668,
+      "byYear": {
+        "2024": 0.00407074687867001,
+        "2025": -0.014537258938567214
+      },
+      "horizons": {
+        "1": {
+          "mean": -0.0010306277973919252,
+          "se": 0.0015441783538134007,
+          "t": -0.6674279527664372,
+          "clusters": 239
+        },
+        "5": {
+          "mean": -0.00677171320381467,
+          "se": 0.004139160219363729,
+          "t": -1.6360113754803185,
+          "clusters": 239
+        },
+        "20": {
+          "mean": -0.013122053867829095,
+          "se": 0.007547032886201363,
+          "t": -1.738703682055081,
+          "clusters": 239
+        }
+      },
+      "topSymbol": "083420",
+      "topShare": 0.046159345670393544,
+      "buyChecks": {
+        "events": true,
+        "netPositive": false,
+        "everyYear": false,
+        "doubleCost": false,
+        "concentration": true
+      },
+      "riskChecks": {
+        "events": true,
+        "grossNegative": false,
+        "everyYear": false
+      },
+      "buyPass": false,
+      "riskPass": false
+    },
+    {
+      "category": "distress",
+      "control": false,
+      "events": 1107,
+      "entered": 507,
+      "untradable": 600,
+      "stoppedTrading": 0,
+      "gross": {
+        "mean": -0.008504187109465166,
+        "se": 0.00462118215292434,
+        "t": -1.8402622593189957,
+        "clusters": 293
+      },
+      "net": {
+        "mean": -0.01400418710946515,
+        "se": 0.0046211821529243404,
+        "t": -3.0304339119381236,
+        "clusters": 293
+      },
+      "netDouble": -0.019504187109465165,
+      "byYear": {
+        "2024": -0.012873474772127561,
+        "2025": -0.002521938113390008
+      },
+      "horizons": {
+        "1": {
+          "mean": -0.0072330620495015705,
+          "se": 0.0022557366340759197,
+          "t": -3.206518855187477,
+          "clusters": 293
+        },
+        "5": {
+          "mean": -0.008504187109465166,
+          "se": 0.00462118215292434,
+          "t": -1.8402622593189957,
+          "clusters": 293
+        },
+        "20": {
+          "mean": -0.011745229280898193,
+          "se": 0.008769854819278835,
+          "t": -1.3392729438437876,
+          "clusters": 293
+        }
+      },
+      "topSymbol": "276730",
+      "topShare": 0.037705086253689075,
+      "buyChecks": {
+        "events": true,
+        "netPositive": false,
+        "everyYear": false,
+        "doubleCost": false,
+        "concentration": true
+      },
+      "riskChecks": {
+        "events": true,
+        "grossNegative": false,
+        "everyYear": true
+      },
+      "buyPass": false,
+      "riskPass": false
+    },
+    {
+      "category": "liability",
+      "control": false,
+      "events": 1302,
+      "entered": 1147,
+      "untradable": 155,
+      "stoppedTrading": 0,
+      "gross": {
+        "mean": -0.002960892993757225,
+        "se": 0.0032305605154348796,
+        "t": -0.9165260887733739,
+        "clusters": 414
+      },
+      "net": {
+        "mean": -0.008460892993757204,
+        "se": 0.003230560515434879,
+        "t": -2.619017026095934,
+        "clusters": 414
+      },
+      "netDouble": -0.013960892993757225,
+      "byYear": {
+        "2024": -0.005181550925591117,
+        "2025": -0.000283291987488276
+      },
+      "horizons": {
+        "1": {
+          "mean": -0.001242528441344254,
+          "se": 0.0011209471702801725,
+          "t": -1.1084629804932673,
+          "clusters": 414
+        },
+        "5": {
+          "mean": -0.002960892993757225,
+          "se": 0.0032305605154348796,
+          "t": -0.9165260887733739,
+          "clusters": 414
+        },
+        "20": {
+          "mean": -0.017830354614709564,
+          "se": 0.004889335897395571,
+          "t": -3.6467845508849894,
+          "clusters": 414
+        }
+      },
+      "topSymbol": "010770",
+      "topShare": 0.06989324509450916,
+      "buyChecks": {
+        "events": true,
+        "netPositive": false,
+        "everyYear": false,
+        "doubleCost": false,
+        "concentration": true
+      },
+      "riskChecks": {
+        "events": true,
+        "grossNegative": false,
+        "everyYear": true
+      },
+      "buyPass": false,
+      "riskPass": false
+    },
+    {
+      "category": "earnings",
+      "control": false,
+      "events": 4943,
+      "entered": 4873,
+      "untradable": 70,
+      "stoppedTrading": 0,
+      "gross": {
+        "mean": -0.004943769270235158,
+        "se": 0.0012536333518712729,
+        "t": -3.9435527643355166,
+        "clusters": 333
+      },
+      "net": {
+        "mean": -0.010443769270235137,
+        "se": 0.001253633351871273,
+        "t": -8.330800432714984,
+        "clusters": 333
+      },
+      "netDouble": -0.015943769270235157,
+      "byYear": {
+        "2024": -0.005350229682837283,
+        "2025": -0.004521492615636389
+      },
+      "horizons": {
+        "1": {
+          "mean": -0.0032623222433721343,
+          "se": 0.000609855077866061,
+          "t": -5.349340133048166,
+          "clusters": 333
+        },
+        "5": {
+          "mean": -0.004943769270235158,
+          "se": 0.0012536333518712729,
+          "t": -3.9435527643355166,
+          "clusters": 333
+        },
+        "20": {
+          "mean": -0.006598442911763223,
+          "se": 0.0024066956816241256,
+          "t": -2.7417022277242604,
+          "clusters": 333
+        }
+      },
+      "topSymbol": "329180",
+      "topShare": 0.010169839456596315,
+      "buyChecks": {
+        "events": true,
+        "netPositive": false,
+        "everyYear": false,
+        "doubleCost": false,
+        "concentration": true
+      },
+      "riskChecks": {
+        "events": true,
+        "grossNegative": true,
+        "everyYear": true
+      },
+      "buyPass": false,
+      "riskPass": true
+    },
+    {
+      "category": "governance",
+      "control": false,
+      "events": 2392,
+      "entered": 2154,
+      "untradable": 238,
+      "stoppedTrading": 0,
+      "gross": {
+        "mean": -0.007878477191038635,
+        "se": 0.0023873168940248875,
+        "t": -3.30013883400119,
+        "clusters": 403
+      },
+      "net": {
+        "mean": -0.013378477191038629,
+        "se": 0.0023873168940248845,
+        "t": -5.603980445379103,
+        "clusters": 403
+      },
+      "netDouble": -0.018878477191038634,
+      "byYear": {
+        "2024": -0.00464422287212148,
+        "2025": -0.011454177713712413
+      },
+      "horizons": {
+        "1": {
+          "mean": -0.004086285895827165,
+          "se": 0.0012076008392773153,
+          "t": -3.3838051141738106,
+          "clusters": 403
+        },
+        "5": {
+          "mean": -0.007878477191038635,
+          "se": 0.0023873168940248875,
+          "t": -3.30013883400119,
+          "clusters": 403
+        },
+        "20": {
+          "mean": -0.008640952193669404,
+          "se": 0.005184195605661593,
+          "t": -1.6667874538207492,
+          "clusters": 403
+        }
+      },
+      "topSymbol": "066790",
+      "topShare": 0.047735549128787455,
+      "buyChecks": {
+        "events": true,
+        "netPositive": false,
+        "everyYear": false,
+        "doubleCost": false,
+        "concentration": true
+      },
+      "riskChecks": {
+        "events": true,
+        "grossNegative": true,
+        "everyYear": true
+      },
+      "buyPass": false,
+      "riskPass": true
+    },
+    {
+      "category": "investment",
+      "control": false,
+      "events": 793,
+      "entered": 777,
+      "untradable": 16,
+      "stoppedTrading": 0,
+      "gross": {
+        "mean": -0.011657061032128099,
+        "se": 0.0029461108990040323,
+        "t": -3.9567624681300715,
+        "clusters": 370
+      },
+      "net": {
+        "mean": -0.017157061032128065,
+        "se": 0.002946110899004032,
+        "t": -5.823630413209569,
+        "clusters": 370
+      },
+      "netDouble": -0.022657061032128098,
+      "byYear": {
+        "2024": -0.016043010651688113,
+        "2025": -0.006019825785811271
+      },
+      "horizons": {
+        "1": {
+          "mean": -0.0041017054422785955,
+          "se": 0.0015096619904218435,
+          "t": -2.716969406597075,
+          "clusters": 370
+        },
+        "5": {
+          "mean": -0.011657061032128099,
+          "se": 0.0029461108990040323,
+          "t": -3.9567624681300715,
+          "clusters": 370
+        },
+        "20": {
+          "mean": -0.022951567194613224,
+          "se": 0.005432192443816494,
+          "t": -4.225102006601252,
+          "clusters": 370
+        }
+      },
+      "topSymbol": "054540",
+      "topShare": 0.03135332774393477,
+      "buyChecks": {
+        "events": true,
+        "netPositive": false,
+        "everyYear": false,
+        "doubleCost": false,
+        "concentration": true
+      },
+      "riskChecks": {
+        "events": true,
+        "grossNegative": true,
+        "everyYear": true
+      },
+      "buyPass": false,
+      "riskPass": true
+    },
+    {
+      "category": "rumor",
+      "control": false,
+      "events": 745,
+      "entered": 689,
+      "untradable": 56,
+      "stoppedTrading": 0,
+      "gross": {
+        "mean": -0.018305668481123052,
+        "se": 0.006726949596440313,
+        "t": -2.72124359171798,
+        "clusters": 333
+      },
+      "net": {
+        "mean": -0.023805668481123067,
+        "se": 0.006726949596440313,
+        "t": -3.538850431363462,
+        "clusters": 333
+      },
+      "netDouble": -0.02930566848112305,
+      "byYear": {
+        "2024": -0.01925555021704072,
+        "2025": -0.01717787238831925
+      },
+      "horizons": {
+        "1": {
+          "mean": -0.006465258509375879,
+          "se": 0.00269830818321267,
+          "t": -2.396041545439109,
+          "clusters": 333
+        },
+        "5": {
+          "mean": -0.018305668481123052,
+          "se": 0.006726949596440313,
+          "t": -2.72124359171798,
+          "clusters": 333
+        },
+        "20": {
+          "mean": -0.027947164907168434,
+          "se": 0.007489062857443828,
+          "t": -3.7317305835389103,
+          "clusters": 333
+        }
+      },
+      "topSymbol": "065500",
+      "topShare": 0.0689870966144559,
+      "buyChecks": {
+        "events": true,
+        "netPositive": false,
+        "everyYear": false,
+        "doubleCost": false,
+        "concentration": true
+      },
+      "riskChecks": {
+        "events": true,
+        "grossNegative": false,
+        "everyYear": true
+      },
+      "buyPass": false,
+      "riskPass": false
+    },
+    {
+      "category": "ownership",
+      "control": true,
+      "events": 12410,
+      "entered": 12148,
+      "untradable": 262,
+      "stoppedTrading": 0,
+      "gross": {
+        "mean": -0.0028674815392273566,
+        "se": 0.0009476060432863073,
+        "t": -3.026027070577665,
+        "clusters": 466
+      },
+      "net": {
+        "mean": -0.00836748153922733,
+        "se": 0.0009476060432863074,
+        "t": -8.83012682169989,
+        "clusters": 466
+      },
+      "netDouble": -0.013867481539227356,
+      "byYear": {
+        "2024": -0.0014055260380762395,
+        "2025": -0.004424879222024534
+      },
+      "horizons": {
+        "1": {
+          "mean": -0.0006269979719953173,
+          "se": 0.00040963091206557966,
+          "t": -1.5306412517396595,
+          "clusters": 466
+        },
+        "5": {
+          "mean": -0.0028674815392273566,
+          "se": 0.0009476060432863073,
+          "t": -3.026027070577665,
+          "clusters": 466
+        },
+        "20": {
+          "mean": -0.008930808753233321,
+          "se": 0.0020479998712195817,
+          "t": -4.3607467357481005,
+          "clusters": 466
+        }
+      },
+      "topSymbol": "348370",
+      "topShare": 0.007761116116605043,
+      "buyChecks": {
+        "events": true,
+        "netPositive": false,
+        "everyYear": false,
+        "doubleCost": false,
+        "concentration": true
+      },
+      "riskChecks": {
+        "events": true,
+        "grossNegative": true,
+        "everyYear": true
+      },
+      "buyPass": false,
+      "riskPass": false
+    },
+    {
+      "category": "routine",
+      "control": true,
+      "events": 20963,
+      "entered": 19409,
+      "untradable": 1554,
+      "stoppedTrading": 0,
+      "gross": {
+        "mean": -0.0001862017569886493,
+        "se": 0.0008687562928521773,
+        "t": -0.21433140516005716,
+        "clusters": 465
+      },
+      "net": {
+        "mean": -0.005686201756988664,
+        "se": 0.0008687562928521776,
+        "t": -6.545220798712758,
+        "clusters": 465
+      },
+      "netDouble": -0.011186201756988649,
+      "byYear": {
+        "2024": 0.0012011590791845507,
+        "2025": -0.0017001755258456775
+      },
+      "horizons": {
+        "1": {
+          "mean": 0.0001972692007383358,
+          "se": 0.0005165949830437215,
+          "t": 0.3818643370790152,
+          "clusters": 465
+        },
+        "5": {
+          "mean": -0.0001862017569886493,
+          "se": 0.0008687562928521773,
+          "t": -0.21433140516005716,
+          "clusters": 465
+        },
+        "20": {
+          "mean": -0.00037927232535009945,
+          "se": 0.0016210299108061527,
+          "t": -0.233969973546931,
+          "clusters": 465
+        }
+      },
+      "topSymbol": "003530",
+      "topShare": 0.004686010473153341,
+      "buyChecks": {
+        "events": true,
+        "netPositive": false,
+        "everyYear": false,
+        "doubleCost": false,
+        "concentration": true
+      },
+      "riskChecks": {
+        "events": true,
+        "grossNegative": false,
+        "everyYear": false
+      },
+      "buyPass": false,
+      "riskPass": false
+    }
+  ]
+}

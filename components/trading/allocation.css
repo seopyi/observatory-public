@@ -1,0 +1,243 @@
+.allocation-shell {
+  --allocation-up: #ff6174;
+  --allocation-down: #55a8ff;
+  width: min(1180px, 100%);
+  min-height: 100svh;
+  margin: 0 auto;
+  padding: 24px 32px 56px;
+  color: var(--foreground);
+}
+.allocation-shell * {
+  box-sizing: border-box;
+}
+
+.allocation-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 22px;
+}
+.allocation-nav a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--muted-foreground);
+  font-size: 14px;
+  text-decoration: none;
+}
+.allocation-nav a:hover {
+  color: var(--foreground);
+}
+.allocation-nav svg {
+  width: 16px;
+  height: 16px;
+}
+
+.allocation-header {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+  margin-bottom: 24px;
+}
+.allocation-icon {
+  display: grid;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  place-items: center;
+  border: 1px solid color-mix(in oklab, var(--primary) 45%, var(--border));
+  border-radius: 13px;
+  color: var(--primary);
+}
+.allocation-header h1 {
+  margin: 0 0 6px;
+  font-size: 26px;
+}
+.allocation-header p {
+  margin: 0;
+  max-width: 64ch;
+  color: var(--muted-foreground);
+  line-height: 1.6;
+}
+
+.allocation-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+.allocation-card {
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--card);
+}
+.allocation-card.is-chosen {
+  border-color: color-mix(in oklab, var(--primary) 55%, var(--border));
+}
+.allocation-card header {
+  margin-bottom: 10px;
+}
+.allocation-card h3 {
+  margin: 6px 0 0;
+  font-size: 16px;
+  line-height: 1.4;
+}
+.allocation-tag {
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.allocation-card.is-chosen .allocation-tag {
+  color: var(--primary);
+}
+.allocation-return {
+  margin: 4px 0 12px;
+  font-size: 28px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.allocation-card dl {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 12px;
+  margin: 0 0 12px;
+}
+.allocation-card dt {
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.allocation-card dd {
+  margin: 2px 0 0;
+  font-variant-numeric: tabular-nums;
+}
+.allocation-weights {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 10px 0 0;
+  border-top: 1px solid var(--border);
+  list-style: none;
+  font-size: 14px;
+}
+.allocation-weights li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.is-up {
+  color: var(--allocation-up);
+}
+.is-down {
+  color: var(--allocation-down);
+}
+
+.allocation-muted {
+  color: var(--muted-foreground);
+  font-size: 14px;
+  line-height: 1.6;
+}
+.allocation-schedule {
+  margin: 12px 0 24px;
+}
+.allocation-error {
+  padding: 12px 14px;
+  border: 1px solid color-mix(in oklab, var(--destructive) 50%, var(--border));
+  border-radius: 10px;
+  color: var(--destructive);
+}
+
+.allocation-panel {
+  margin-top: 18px;
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--card);
+}
+.allocation-panel h2 {
+  margin: 0 0 12px;
+  font-size: 18px;
+}
+.allocation-panel p {
+  line-height: 1.7;
+}
+.allocation-panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.allocation-panel-head h2 {
+  margin: 0;
+}
+.allocation-panel-head label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--muted-foreground);
+}
+.allocation-panel-head input {
+  width: 150px;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  text-align: right;
+}
+
+.allocation-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.allocation-table th,
+.allocation-table td {
+  padding: 10px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: right;
+  white-space: nowrap;
+}
+.allocation-table th:first-child,
+.allocation-table td:first-child {
+  text-align: left;
+  white-space: normal;
+}
+.allocation-table th {
+  color: var(--muted-foreground);
+  font-weight: 500;
+}
+
+.allocation-caveats ul {
+  margin: 0;
+  padding-left: 18px;
+  line-height: 1.8;
+  color: var(--muted-foreground);
+}
+
+@media (max-width: 860px) {
+  .allocation-cards {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 560px) {
+  .allocation-shell {
+    padding: 16px 16px 40px;
+  }
+  .allocation-panel {
+    padding: 16px;
+    overflow-x: auto;
+  }
+  .allocation-header h1 {
+    font-size: 22px;
+  }
+}

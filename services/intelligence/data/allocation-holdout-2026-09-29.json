@@ -1,0 +1,28 @@
+{
+  "period": "holdout",
+  "from": "2026-01-01",
+  "to": "2026-09-30",
+  "cashRate": 0.02,
+  "results": {
+    "A4": {
+      "from": "2026-01-02",
+      "to": "2026-09-29",
+      "cagr": -0.05098971822104292,
+      "vol": 0.14038588881720296,
+      "sharpe": -0.5056755975914283,
+      "maxDrawdown": -0.11561217990685302,
+      "mar": -0.44104105866807947,
+      "worstYear": {
+        "year": "2026",
+        "change": -0.0379487364913863
+      },
+      "longestRecoveryDays": 117,
+      "halves": null,
+      "cashShare": 0.25,
+      "turnoverPerYear": 1.2999859693543048,
+      "costPerYear": 0.004549950892740067,
+      "rebalances": 9
+    }
+  },
+  "verdict": null
+}
