@@ -101,11 +101,20 @@ test('candidate rotation preserves holdings and pending orders in main and compa
   const state = {
     positions: [{ symbol: 'HELD' }],
     pending: [],
-    instruments: [metadata, { ...metadata, symbol: 'SHADOW' }],
+    instruments: [
+      metadata,
+      { ...metadata, symbol: 'SHADOW' },
+      { ...metadata, symbol: 'SETTLING' },
+    ],
     hybridExperiment: {
       recommendations: [
         { symbol: 'SHADOW', outcome: { status: 'open' } },
         { symbol: 'CLOSED', outcome: { status: 'closed' } },
+        // Closed, but a hole in its minutes waits for the next daily bar.
+        {
+          symbol: 'SETTLING',
+          outcome: { status: 'closed', coverage: { status: 'pending' } },
+        },
       ],
     },
     comparisons: {
@@ -123,12 +132,12 @@ test('candidate rotation preserves holdings and pending orders in main and compa
   };
   assert.deepEqual(
     assetsForCollection(universe, state, at).map((r) => r.symbol),
-    ['NEW', 'HELD', 'PENDING', 'SHADOW'],
+    ['NEW', 'HELD', 'PENDING', 'SHADOW', 'SETTLING'],
   );
   const stale = assetsForCollection(universe, state, at + 31 * 60_000);
   assert.deepEqual(
     stale.map((r) => r.symbol),
-    ['HELD', 'PENDING', 'SHADOW'],
+    ['HELD', 'PENDING', 'SHADOW', 'SETTLING'],
   );
   assert.ok(stale.every((r) => r.entryUniverseAllowed === false));
 });

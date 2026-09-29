@@ -186,8 +186,28 @@ export function strategyAssessment(
     ),
     ...shared,
   ];
+  // The ATR stop sits 1.5 ATR under the entry, so a name whose daily range is a
+  // tenth of its price is a 15% stop and a runaway small cap can be a 30% one.
+  // Sizing keeps the money at risk the same, but a gap or a limit-down through
+  // a stop that wide is not the loss R describes. The default is the cost
+  // model's own WILD_ATR_PCT, set before any result was looked at.
+  const atrPct =
+    f?.atr14 > 0 && instrument.price > 0
+      ? (f.atr14 / instrument.price) * 100
+      : null;
+  const volatilityCap =
+    config.maxAtrPct > 0
+      ? [
+          check(
+            `일간 변동폭(ATR)이 가격의 ${config.maxAtrPct}% 이하`,
+            atrPct > 0 && atrPct <= config.maxAtrPct,
+            number(atrPct, '%'),
+          ),
+        ]
+      : [];
   const momentum = [
     ...trend,
+    ...volatilityCap,
     check(
       '20거래일 수익률이 지수보다 높음',
       relativeStrength > 0,
@@ -207,6 +227,7 @@ export function strategyAssessment(
   ];
   const breakout = [
     ...trend,
+    ...volatilityCap,
     check(
       '직전 20거래일 고가 돌파',
       instrument.price > f?.high20,

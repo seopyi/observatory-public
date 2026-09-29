@@ -49,6 +49,10 @@ function strategyQualification(evidence, configurationKey) {
     ['완결 포지션 200개 이상', evidence.closedTrades >= 200],
     ['비용 후 평균 손익 +0.10 R 이상', evidence.averageR >= 0.1],
     [
+      '평균 손익 95% 하한이 0 R 초과 · 같은 날 진입은 한 묶음',
+      evidence.averageRLow95 > 0,
+    ],
+    [
       '수익 팩터 1.20 이상',
       evidence.profitFactorUnbounded === true || evidence.profitFactor >= 1.2,
     ],

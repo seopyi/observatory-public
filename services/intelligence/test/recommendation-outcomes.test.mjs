@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   summarizeRecommendationOutcomes,
+  syncStrategyEvidenceFromRecommendations,
   updateRecommendationOutcomes,
 } from '../src/trading/recommendation-outcomes.mjs';
 
@@ -15,6 +16,7 @@ const plan = {
 };
 const recommendation = (patch = {}) => ({
   strategyId: 'breakout',
+  market: '한국',
   regimeCode: 'TREND_UP',
   scoreBucket: '80-89',
   createdAt: new Date(at).toISOString(),
@@ -28,6 +30,8 @@ const recommendation = (patch = {}) => ({
     maxFavorableR: 0,
     maxAdverseR: 0,
     observedBars: 0,
+    // Fixtures stand for fully watched results; coverage tests start without it.
+    coverage: { status: 'complete', gaps: [] },
   },
   ...patch,
 });
@@ -100,6 +104,8 @@ test('summaries separate user choices and never treat open rows as results', () 
   assert.equal(result.count, 2);
   assert.equal(result.open, 1);
   assert.equal(result.averageR, 0);
+  assert.ok(result.winRateLow95 < 0.5);
+  assert.ok(result.winRateHigh95 > 0.5);
   assert.equal(result.byVerdict.approve.averageR, 1);
   assert.equal(result.byVerdict.reject.averageR, -1);
   assert.match(result.claim, /198개 부족/);
@@ -113,13 +119,22 @@ test('promotion uses only frozen rows from completed calendar windows', () => {
   ]) {
     for (let index = 0; index < 100; index += 1) {
       const r = index < 60 ? 1 : -0.5;
+      // Twenty entry sessions a month, five signals each.
+      const day = String((index % 20) + 1).padStart(2, '0');
       const row = recommendation({
         createdAt: `2026-${month}-15T01:00:00.000Z`,
+        marketAt: `2026-${month}-${day}T01:00:00.000Z`,
         evaluation: {
-          policyVersion: 'hybrid-forward-v1',
-          decisionPolicyVersion: 'hybrid-shadow-v1',
+          policyVersion: 'hybrid-forward-v3',
+          decisionPolicyVersion: 'hybrid-shadow-v3',
           configurationKey: 'config-a',
           window,
+          windowBasis: 'exchange_session',
+          marketTimeZone: 'Asia/Seoul',
+          cohortKey: 'hybrid-forward-v3:config-a:KR',
+          cohortStartedAt: '2026-06-20T00:00:00.000Z',
+          eligibleFromWindow: '2026-07',
+          fullWindowEligible: true,
           frozenAtCreation: true,
         },
       });
@@ -132,10 +147,16 @@ test('promotion uses only frozen rows from completed calendar windows', () => {
   }
   const currentWindow = recommendation({
     evaluation: {
-      policyVersion: 'hybrid-forward-v1',
-      decisionPolicyVersion: 'hybrid-shadow-v1',
+      policyVersion: 'hybrid-forward-v3',
+      decisionPolicyVersion: 'hybrid-shadow-v3',
       configurationKey: 'config-a',
       window: '2026-09',
+      windowBasis: 'exchange_session',
+      marketTimeZone: 'Asia/Seoul',
+      cohortKey: 'hybrid-forward-v3:config-a:KR',
+      cohortStartedAt: '2026-06-20T00:00:00.000Z',
+      eligibleFromWindow: '2026-07',
+      fullWindowEligible: true,
       frozenAtCreation: true,
     },
   });
@@ -146,10 +167,16 @@ test('promotion uses only frozen rows from completed calendar windows', () => {
   rows.push(currentWindow);
   const otherConfiguration = recommendation({
     evaluation: {
-      policyVersion: 'hybrid-forward-v1',
-      decisionPolicyVersion: 'hybrid-shadow-v1',
+      policyVersion: 'hybrid-forward-v3',
+      decisionPolicyVersion: 'hybrid-shadow-v3',
       configurationKey: 'config-b',
       window: '2026-08',
+      windowBasis: 'exchange_session',
+      marketTimeZone: 'Asia/Seoul',
+      cohortKey: 'hybrid-forward-v3:config-b:KR',
+      cohortStartedAt: '2026-07-20T00:00:00.000Z',
+      eligibleFromWindow: '2026-08',
+      fullWindowEligible: true,
       frozenAtCreation: true,
     },
   });
@@ -164,13 +191,132 @@ test('promotion uses only frozen rows from completed calendar windows', () => {
     Date.parse('2026-09-26T00:00:00Z'),
     'config-a',
   );
-  const evidence = result.promotionByStrategy.breakout;
+  const evidence = result.promotionByStrategy['breakout:KR'];
+  assert.equal(evidence.evidenceKey, 'breakout:KR');
+  assert.equal(evidence.market, '한국');
   assert.equal(evidence.closedTrades, 200);
   assert.equal(evidence.completedWindows, 2);
   assert.equal(evidence.positiveWindows, 2);
   assert.equal(evidence.eligible, true);
+  assert.equal(evidence.monthlyStability.ready, false);
+  assert.equal(evidence.monthlyStability.completedMonths, 2);
+  assert.equal(evidence.monthlyStability.meanMonthlyR, null);
   assert.equal(result.byRegime.TREND_UP.count, 202);
   assert.equal(result.byScoreBucket['80-89'].count, 202);
+});
+
+test('monthly stability stays hidden until six completed months, 400 trades and two regimes', () => {
+  const rows = [];
+  for (let month = 1; month <= 6; month += 1) {
+    const window = `2026-${String(month).padStart(2, '0')}`;
+    for (let index = 0; index < 70; index += 1) {
+      const row = recommendation({
+        regimeCode: index % 2 ? 'TREND_UP' : 'SIDEWAYS',
+        evaluation: {
+          policyVersion: 'hybrid-forward-v3',
+          decisionPolicyVersion: 'hybrid-shadow-v3',
+          configurationKey: 'config-a',
+          window,
+          windowBasis: 'exchange_session',
+          marketTimeZone: 'Asia/Seoul',
+          cohortKey: 'hybrid-forward-v3:config-a:KR',
+          cohortStartedAt: '2025-12-20T00:00:00.000Z',
+          eligibleFromWindow: '2026-01',
+          fullWindowEligible: true,
+          frozenAtCreation: true,
+        },
+      });
+      row.outcome.status = 'closed';
+      row.outcome.closedAt = `2026-${String(month).padStart(2, '0')}-20T02:00:00.000Z`;
+      row.outcome.exitMarketPrice = 101;
+      row.outcome.r = 0.2;
+      rows.push(row);
+    }
+  }
+  const result = summarizeRecommendationOutcomes(
+    rows,
+    Date.parse('2026-07-15T00:00:00Z'),
+    'config-a',
+  );
+  const stability = result.promotionByStrategy['breakout:KR'].monthlyStability;
+  assert.equal(stability.ready, true);
+  assert.equal(stability.mature, false);
+  assert.equal(stability.status, 'provisional_positive');
+  assert.equal(stability.closedTrades, 420);
+  assert.equal(stability.completedMonths, 6);
+  assert.equal(stability.regimes, 2);
+  assert.ok(stability.meanMonthlyRLow95 > 0);
+  assert.ok(stability.meanMonthlyRHigh95 > 0);
+  assert.equal(stability.portfolioReturnAvailable, false);
+});
+
+test('a partial cohort-start month never counts as a completed promotion window', () => {
+  const row = recommendation({
+    evaluation: {
+      policyVersion: 'hybrid-forward-v3',
+      decisionPolicyVersion: 'hybrid-shadow-v3',
+      configurationKey: 'config-a',
+      window: '2026-08',
+      windowBasis: 'exchange_session',
+      marketTimeZone: 'Asia/Seoul',
+      cohortKey: 'hybrid-forward-v3:config-a:KR',
+      cohortStartedAt: '2026-08-20T00:00:00.000Z',
+      eligibleFromWindow: '2026-09',
+      fullWindowEligible: false,
+      frozenAtCreation: true,
+    },
+  });
+  row.outcome.status = 'closed';
+  row.outcome.closedAt = '2026-08-25T00:00:00.000Z';
+  row.outcome.exitMarketPrice = 110;
+  row.outcome.r = 2;
+  const result = summarizeRecommendationOutcomes(
+    [row],
+    Date.parse('2026-09-26T00:00:00Z'),
+    'config-a',
+  );
+  const evidence = result.promotionByStrategy['breakout:KR'];
+  assert.equal(evidence.closedTrades, 0);
+  assert.equal(evidence.completedWindows, 0);
+  assert.equal(evidence.eligible, false);
+});
+
+test('promotion evidence cannot be borrowed across Korean and US markets', () => {
+  const rows = [];
+  for (const market of ['한국', '미국']) {
+    for (let index = 0; index < 100; index += 1) {
+      const row = recommendation({
+        market,
+        evaluation: {
+          policyVersion: 'hybrid-forward-v3',
+          decisionPolicyVersion: 'hybrid-shadow-v3',
+          configurationKey: 'config-a',
+          window: index < 50 ? '2026-07' : '2026-08',
+          windowBasis: 'exchange_session',
+          marketTimeZone: market === '한국' ? 'Asia/Seoul' : 'America/New_York',
+          cohortKey: `hybrid-forward-v3:config-a:${market === '한국' ? 'KR' : 'US'}`,
+          cohortStartedAt: '2026-06-20T00:00:00.000Z',
+          eligibleFromWindow: '2026-07',
+          fullWindowEligible: true,
+          frozenAtCreation: true,
+        },
+      });
+      row.outcome.status = 'closed';
+      row.outcome.closedAt = '2026-08-20T02:00:00.000Z';
+      row.outcome.exitMarketPrice = 106;
+      row.outcome.r = 1.2;
+      rows.push(row);
+    }
+  }
+  const result = summarizeRecommendationOutcomes(
+    rows,
+    Date.parse('2026-09-26T00:00:00Z'),
+    'config-a',
+  );
+  assert.equal(result.promotionByStrategy['breakout:KR'].closedTrades, 100);
+  assert.equal(result.promotionByStrategy['breakout:US'].closedTrades, 100);
+  assert.equal(result.promotionByStrategy['breakout:KR'].eligible, false);
+  assert.equal(result.promotionByStrategy['breakout:US'].eligible, false);
 });
 
 test('a measured set without losses records an unbounded profit factor', () => {
@@ -181,4 +327,270 @@ test('a measured set without losses records an unbounded profit factor', () => {
   const result = summarizeRecommendationOutcomes([row]);
   assert.equal(result.profitFactor, null);
   assert.equal(result.profitFactorUnbounded, true);
+});
+
+test('strategy evidence is rebuilt and stale automation permission is removed', () => {
+  const state = {
+    config: { allocationPct: 10 },
+    strategyEvidence: {
+      'breakout:KR': { eligible: true, closedTrades: 999 },
+    },
+    hybridExperiment: {
+      recommendations: [],
+      autoPaperTrades: [],
+      actions: [],
+      audit: [],
+    },
+  };
+  syncStrategyEvidenceFromRecommendations(state, at);
+  assert.deepEqual(state.strategyEvidence, {});
+});
+
+// Coverage: the minute record behind an outcome must be continuous, or any hole
+// in it must be shown harmless by that session's confirmed daily range.
+const unwatched = (patch = {}) => {
+  const row = recommendation(patch);
+  delete row.outcome.coverage;
+  return row;
+};
+const krxSession = (date) => ({
+  sessionDate: date,
+  sessionStart: `${date}T00:00:00.000Z`,
+  sessionEnd: `${date}T06:00:00.000Z`,
+});
+const minute = (iso, values = {}) => ({
+  at: iso,
+  open: 100,
+  high: 101,
+  low: 99,
+  close: 100,
+  volume: 100,
+  ...values,
+});
+const fullSession = (date) => {
+  const start = Date.parse(`${date}T00:00:00.000Z`);
+  const bars = [];
+  for (let offset = 0; offset < 360; offset += 10)
+    bars.push(minute(new Date(start + offset * 60_000).toISOString()));
+  bars.push(minute(`${date}T05:59:00.000Z`));
+  return bars;
+};
+
+test('continuously watched minutes leave coverage complete and count', () => {
+  const row = unwatched();
+  updateRecommendationOutcomes(
+    { recommendations: [row] },
+    [instrument([bar(1), bar(2, { high: 111 })], krxSession('2026-09-26'))],
+    at + 180_000,
+  );
+  assert.equal(row.outcome.exitKind, 'target');
+  assert.equal(row.outcome.coverage.status, 'complete');
+  assert.equal(summarizeRecommendationOutcomes([row]).count, 1);
+});
+
+test('a silent stretch waits for the daily bar and counts once it is harmless', () => {
+  const row = unwatched();
+  const state = { recommendations: [row] };
+  updateRecommendationOutcomes(
+    state,
+    [instrument([bar(1), bar(40, { high: 111 })], krxSession('2026-09-26'))],
+    at + 41 * 60_000,
+  );
+  // The target still closes it: live management never waits on coverage.
+  assert.equal(row.outcome.status, 'closed');
+  assert.equal(row.outcome.r, 2);
+  assert.equal(row.outcome.coverage.status, 'pending');
+  assert.deepEqual(
+    row.outcome.coverage.gaps.map((gap) => gap.date),
+    ['2026-09-26'],
+  );
+  const before = summarizeRecommendationOutcomes([row]);
+  assert.equal(before.count, 0);
+  assert.equal(before.coverageExcluded.pending, 1);
+
+  // Next session. The high is the target exit itself and is exempt; the low
+  // never reached the stop, so nothing inside the hole could have changed it.
+  updateRecommendationOutcomes(
+    state,
+    [
+      instrument([], {
+        bars: [{ date: '2026-09-26', low: 97, high: 112, close: 108 }],
+      }),
+    ],
+    at + 86_400_000,
+  );
+  assert.equal(row.outcome.coverage.status, 'verified');
+  assert.equal(summarizeRecommendationOutcomes([row]).count, 1);
+});
+
+test('a hole on a day that reached the other level is left out, not guessed', () => {
+  const row = unwatched();
+  const state = { recommendations: [row] };
+  updateRecommendationOutcomes(
+    state,
+    [instrument([bar(1), bar(40, { high: 111 })], krxSession('2026-09-26'))],
+    at + 41 * 60_000,
+  );
+  updateRecommendationOutcomes(
+    state,
+    [
+      instrument([], {
+        bars: [{ date: '2026-09-26', low: 94, high: 112, close: 108 }],
+      }),
+    ],
+    at + 86_400_000,
+  );
+  assert.equal(row.outcome.coverage.status, 'unverified');
+  assert.equal(row.outcome.r, 2);
+  const result = summarizeRecommendationOutcomes([row]);
+  assert.equal(result.count, 0);
+  assert.equal(result.coverageExcluded.unverified, 1);
+});
+
+test('a trading day with no minutes is a hole; a holiday is not', () => {
+  const daily = (low) => [
+    { date: '2026-09-22', low: 98, high: 102, close: 100 },
+    // 09-23 has no daily bar: a holiday, so no session was missed.
+    { date: '2026-09-24', low, high: 103, close: 100 },
+  ];
+  for (const [low, expected] of [
+    [97, 'verified'],
+    [94, 'unverified'],
+  ]) {
+    const row = unwatched({ marketAt: '2026-09-22T00:30:00.000Z' });
+    row.outcome.maxHoldingAt = '2026-10-10T00:00:00.000Z';
+    const state = { recommendations: [row] };
+    updateRecommendationOutcomes(
+      state,
+      [
+        instrument(
+          fullSession('2026-09-22').filter((item) => item.at > row.marketAt),
+          { ...krxSession('2026-09-22'), at: '2026-09-22T05:59:30.000Z' },
+        ),
+      ],
+      Date.parse('2026-09-22T06:00:00Z'),
+    );
+    assert.equal(row.outcome.coverage.status, 'complete');
+    // The stack was down all of 09-24 and came back for the 09-25 open.
+    updateRecommendationOutcomes(
+      state,
+      [
+        instrument(fullSession('2026-09-25'), {
+          ...krxSession('2026-09-25'),
+          at: '2026-09-25T05:59:30.000Z',
+          bars: daily(low),
+        }),
+      ],
+      Date.parse('2026-09-25T06:00:00Z'),
+    );
+    assert.equal(row.outcome.status, 'open');
+    assert.deepEqual(
+      row.outcome.coverage.gaps.map((gap) => [gap.date, gap.status]),
+      [['2026-09-24', expected === 'verified' ? 'clear' : 'crossed']],
+    );
+    assert.equal(row.outcome.coverage.status, expected);
+  }
+});
+
+test('the unseen end of a session is a hole even when the next one starts clean', () => {
+  const row = unwatched({ marketAt: '2026-09-22T00:30:00.000Z' });
+  row.outcome.maxHoldingAt = '2026-10-10T00:00:00.000Z';
+  const state = { recommendations: [row] };
+  updateRecommendationOutcomes(
+    state,
+    [
+      instrument([minute('2026-09-22T00:31:00.000Z')], {
+        ...krxSession('2026-09-22'),
+        at: '2026-09-22T00:31:30.000Z',
+      }),
+    ],
+    Date.parse('2026-09-22T00:33:00Z'),
+  );
+  updateRecommendationOutcomes(
+    state,
+    [
+      instrument(fullSession('2026-09-23'), {
+        ...krxSession('2026-09-23'),
+        at: '2026-09-23T05:59:30.000Z',
+        bars: [{ date: '2026-09-22', low: 98, high: 102, close: 100 }],
+      }),
+    ],
+    Date.parse('2026-09-23T06:00:00Z'),
+  );
+  const [gap] = row.outcome.coverage.gaps;
+  assert.equal(gap.date, '2026-09-22');
+  assert.equal(gap.from, '2026-09-22T00:31:00.000Z');
+  assert.equal(gap.to, '2026-09-22T06:00:00.000Z');
+  assert.equal(row.outcome.coverage.status, 'verified');
+});
+
+test('rows tracked before coverage existed stay unknown and out of the statistics', () => {
+  const row = unwatched();
+  row.outcome.lastBarAt = new Date(at + 60_000).toISOString();
+  row.outcome.observedBars = 40;
+  updateRecommendationOutcomes(
+    { recommendations: [row] },
+    [instrument([bar(2, { high: 111 })])],
+    at + 180_000,
+  );
+  assert.equal(row.outcome.status, 'closed');
+  assert.equal(row.outcome.coverage.status, 'unknown');
+  const result = summarizeRecommendationOutcomes([row]);
+  assert.equal(result.count, 0);
+  assert.equal(result.coverageExcluded.unknown, 1);
+});
+
+test('signals bunched into two entry sessions cannot pass on their point estimate', () => {
+  const evaluation = (window) => ({
+    policyVersion: 'hybrid-forward-v3',
+    decisionPolicyVersion: 'hybrid-shadow-v3',
+    configurationKey: 'config-a',
+    window,
+    windowBasis: 'exchange_session',
+    marketTimeZone: 'Asia/Seoul',
+    cohortKey: 'hybrid-forward-v3:config-a:KR',
+    cohortStartedAt: '2026-06-20T00:00:00.000Z',
+    eligibleFromWindow: '2026-07',
+    fullWindowEligible: true,
+    frozenAtCreation: true,
+  });
+  const build = (session) => {
+    const rows = [];
+    // July wins 80 of 100, August 45: both months positive, +0.44 R overall.
+    for (const [month, winners] of [
+      ['07', 80],
+      ['08', 45],
+    ])
+      for (let index = 0; index < 100; index += 1) {
+        const r = index < winners ? 1 : -0.5;
+        const row = recommendation({
+          sessionDate: session(month, index),
+          evaluation: evaluation(`2026-${month}`),
+        });
+        row.outcome.status = 'closed';
+        row.outcome.closedAt = `2026-${month}-20T02:00:00.000Z`;
+        row.outcome.exitMarketPrice = 100 + r * 5;
+        row.outcome.r = r;
+        rows.push(row);
+      }
+    return summarizeRecommendationOutcomes(
+      rows,
+      Date.parse('2026-09-26T00:00:00Z'),
+      'config-a',
+    ).promotionByStrategy['breakout:KR'];
+  };
+  const spread = build((month, index) => `2026-${month}-s${index}`);
+  assert.ok(spread.averageRLow95 > 0);
+  assert.equal(spread.entrySessions, 200);
+  assert.equal(spread.eligible, true);
+
+  const bunched = build((month) => `2026-${month}-15`);
+  assert.equal(bunched.averageR, spread.averageR);
+  assert.equal(bunched.entrySessions, 2);
+  assert.ok(bunched.averageRLow95 < 0);
+  assert.equal(bunched.eligible, false);
+  assert.deepEqual(
+    bunched.checks.filter((check) => !check.passed).map((check) => check.id),
+    ['averageRLow95'],
+  );
 });

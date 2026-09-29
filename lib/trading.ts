@@ -18,6 +18,8 @@ export type TradingConfig = {
   correlationThreshold?: number;
   maxCorrelatedPct?: number;
   slippageIlliquidMultiple?: number;
+  /** Breakout and trend entries skip names with ATR above this % of price. */
+  maxAtrPct?: number;
   /** Research switches frozen into the featured B2 accounts. */
   swingMinSignals?: number;
   structureExit?: number;
@@ -96,6 +98,20 @@ export type TradingPendingOrder = {
   exitKind?: 'full' | 'partial';
   exitQuantity?: number;
   evidence?: TradingEvidence;
+};
+
+export type BrokerPaperMonthlyPerformance = {
+  month: string;
+  qualified: boolean;
+  reasons: string[];
+  observedDays: number;
+  maxGapDays: number;
+  startAt: string | null;
+  endAt: string | null;
+  startEquity: number | null;
+  endEquity: number | null;
+  returnPct: number | null;
+  maxDrawdownPct: number;
 };
 
 export type TradingSnapshot = {
@@ -193,11 +209,76 @@ export type TradingSnapshot = {
     blockers: string[];
     readiness: {
       adapterId: string | null;
+      contractVerifiedAt: string | null;
+      checkedAt: string | null;
+      configurationValid: boolean;
       credentialsConfigured: boolean;
       approvedMarketData: boolean;
       paperSubmissionEnabled: boolean;
       brokerConnected: boolean;
+      accountReadReady: boolean;
+      accountReadFailureStreak: number;
+      connectionErrorCode: string | null;
+      marketDataErrorCode: string | null;
+      accountErrorCode: string | null;
     };
+    oneShareRehearsal: {
+      mode: 'start' | 'recover_exit' | 'completed' | 'blocked';
+      title: string;
+      detail: string;
+    };
+    accounts: Array<{
+      accountId: string;
+      market: 'KR' | 'US' | null;
+      currency: 'KRW' | 'USD' | null;
+      observedAt: string;
+      cash: number;
+      marketValue: number | null;
+      equity: number | null;
+      valuationComplete: boolean;
+      positions: number;
+      openOrders: number;
+      executions: number;
+      unknownOrders: number;
+      resolvableUnknownCancels: number;
+      resolvableUnknownCancelOrderIds: string[];
+      observationFresh: boolean;
+      cleanForBaseline: boolean;
+      baselineAt: string | null;
+      reconciliationStatus:
+        | 'baseline_required'
+        | 'matched'
+        | 'blocked'
+        | 'not_checked';
+    }>;
+    performance: {
+      basis: 'broker_daily_equity';
+      cashFlowPolicy: 'reconciliation_required';
+      dailySnapshots: number;
+      completedMonths: number;
+      qualifiedMonths: number;
+      accounts: Array<{
+        accountId: string;
+        market: 'KR' | 'US' | null;
+        currency: 'KRW' | 'USD' | null;
+        valuationReady: boolean;
+        dailySnapshots: number;
+        firstSnapshotAt: string | null;
+        lastSnapshotAt: string | null;
+        latestEquity: number | null;
+        collectingMonth: { month: string; observedDays: number };
+        completedMonthCount: number;
+        qualifiedMonthCount: number;
+        latestCompletedMonth: BrokerPaperMonthlyPerformance | null;
+        latestQualifiedMonth: BrokerPaperMonthlyPerformance | null;
+      }>;
+    };
+    killSwitches: Array<{
+      scope: 'system' | 'account' | 'strategy';
+      id: string | null;
+      reason: string;
+      engagedAt: string;
+    }>;
     orders: number;
     unknownOrders: number;
     activeKillSwitches: number;
@@ -294,6 +375,12 @@ export type TradingRecommendation = {
     decisionPolicyVersion: string;
     configurationKey: string;
     window: string | null;
+    windowBasis: 'exchange_session';
+    marketTimeZone: 'Asia/Seoul' | 'America/New_York';
+    cohortKey: string | null;
+    cohortStartedAt: string | null;
+    eligibleFromWindow: string | null;
+    fullWindowEligible: boolean;
     frozenAtCreation: boolean;
   };
   setup: string;
@@ -378,7 +465,16 @@ export type TradingAutoPaperTrade = {
   policyVersion: string;
   configurationKey: string;
   shadow: true;
-  brokerSubmitted: false;
+  brokerSubmitted: boolean;
+  brokerPaper?: {
+    accountId: string;
+    market: 'KR' | 'US';
+    exchange: 'KRX' | 'NASD' | 'NYSE' | 'AMEX';
+    entryOrderId: string | null;
+    exitOrderId: string | null;
+    state: string;
+    updatedAt: string;
+  };
   filledAt?: string;
   closedAt?: string;
   closeReason?: string;
@@ -389,6 +485,8 @@ export type RecommendationPerformance = {
   open: number;
   ambiguous: number;
   winRate: number | null;
+  winRateLow95: number | null;
+  winRateHigh95: number | null;
   averageR: number | null;
   totalR: number;
   profitFactor: number | null;
@@ -398,16 +496,7 @@ export type RecommendationPerformance = {
   claim: string;
   byVerdict: Record<
     'approve' | 'reject' | 'hold' | 'unreviewed',
-    {
-      count: number;
-      winRate: number | null;
-      averageR: number | null;
-      totalR: number;
-      profitFactor: number | null;
-      profitFactorUnbounded: boolean;
-      maxDrawdownR: number;
-      doubleCostTotalR: number;
-    }
+    RecommendationStats
   >;
   byStrategy: Record<string, RecommendationStats>;
   byRegime: Record<string, RecommendationStats>;
@@ -416,6 +505,9 @@ export type RecommendationPerformance = {
   promotionByStrategy: Record<
     string,
     {
+      evidenceKey: string;
+      strategyId: string;
+      market: string;
       policyVersion: string;
       decisionPolicyVersion: string;
       configurationKey: string | null;
@@ -429,12 +521,14 @@ export type RecommendationPerformance = {
       maxDrawdownR: number;
       completedWindows: number;
       positiveWindows: number;
+      monthlyStability: MonthlyStability;
       checks: Array<{ id: string; passed: boolean }>;
     }
   >;
   validationPolicy: {
     id: string;
     criteria: Record<string, number>;
+    monthlyStabilityCriteria: Record<string, number>;
     currentWindowExcluded: boolean;
   };
 };
@@ -442,12 +536,42 @@ export type RecommendationPerformance = {
 export type RecommendationStats = {
   count: number;
   winRate: number | null;
+  winRateLow95: number | null;
+  winRateHigh95: number | null;
   averageR: number | null;
   totalR: number;
   profitFactor: number | null;
   profitFactorUnbounded: boolean;
   maxDrawdownR: number;
   doubleCostTotalR: number;
+};
+
+export type MonthlyStability = {
+  status:
+    | 'collecting'
+    | 'provisional_positive'
+    | 'not_stable'
+    | 'mature_positive'
+    | 'mature_unstable';
+  ready: boolean;
+  mature: boolean;
+  unit: 'R';
+  portfolioReturnAvailable: false;
+  closedTrades: number;
+  completedMonths: number;
+  regimes: number;
+  positiveMonths: number;
+  positiveMonthRate: number | null;
+  meanMonthlyR: number | null;
+  medianMonthlyR: number | null;
+  worstMonthlyR: number | null;
+  bestMonthlyR: number | null;
+  meanMonthlyRLow95: number | null;
+  meanMonthlyRHigh95: number | null;
+  positiveAfterUncertainty: boolean;
+  missing: string[];
+  checks: Array<{ id: string; passed: boolean }>;
+  claim: string;
 };
 
 export type AutoPaperPerformance = RecommendationStats & {
@@ -662,7 +786,21 @@ export type MarketInstrument = {
       corrected: boolean;
       firstSeenAt: string;
     }>;
+    trustedNewsItems: Array<{
+      id: string;
+      title: string;
+      url: string | null;
+      source: string;
+      sourceId: string;
+      matchBasis: 'stock-code' | 'company-name' | 'ticker-tag';
+      trustTier: 'established-publisher';
+      trustLabel: string;
+      publishedAt: string;
+      firstSeenAt: string;
+      effectiveAt: string;
+    }>;
     unverifiedNewsCount: number;
+    ignoredNewsCount: number;
   };
 };
 

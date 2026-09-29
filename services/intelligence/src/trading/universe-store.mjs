@@ -255,8 +255,10 @@ export function assetsForCollection(universe, state, now = Date.now()) {
     ...(state.hybridExperiment?.autoPaperTrades ?? []),
   ];
   for (const recommendation of hybridRows) {
+    // A closed outcome with an unsettled hole still needs the next daily bar.
     if (
       recommendation.outcome?.status !== 'open' &&
+      recommendation.outcome?.coverage?.status !== 'pending' &&
       recommendation.status !== 'awaiting_entry'
     )
       continue;

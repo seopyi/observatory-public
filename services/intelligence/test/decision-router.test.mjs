@@ -34,13 +34,14 @@ const risk = {
   cost: { multiple: 1 },
 };
 const qualified = {
-  policyVersion: 'hybrid-forward-v1',
-  decisionPolicyVersion: 'hybrid-shadow-v1',
+  policyVersion: 'hybrid-forward-v3',
+  decisionPolicyVersion: 'hybrid-shadow-v3',
   configurationKey,
   locked: true,
   eligible: true,
   closedTrades: 250,
   averageR: 0.12,
+  averageRLow95: 0.01,
   profitFactor: 1.25,
   profitFactorUnbounded: false,
   doubleCostCumulativeR: 2,
@@ -84,6 +85,24 @@ test('one failed validation gate keeps an otherwise perfect setup in review', ()
   });
   assert.equal(result.route, DECISION_ROUTES.REVIEW);
   assert.ok(result.reviewReasons.some((reason) => reason.includes('200개')));
+});
+
+test('an average above +0.10 R whose 95% lower bound reaches zero stays in review', () => {
+  for (const averageRLow95 of [0, -0.05, null, undefined]) {
+    const result = routeTradeDecision({
+      instrument,
+      assessment,
+      risk,
+      strategyEvidence: { ...qualified, averageRLow95 },
+      configurationKey,
+      eventRisk: { status: 'clear', reasons: [] },
+      now,
+    });
+    assert.equal(result.route, DECISION_ROUTES.REVIEW);
+    assert.ok(
+      result.reviewReasons.some((reason) => reason.includes('95% 하한')),
+    );
+  }
 });
 
 test('a different policy or configuration can never borrow prior evidence', () => {
@@ -131,6 +150,27 @@ test('unknown event coverage cannot enter auto paper even with validated perform
     now,
   });
   assert.equal(result.route, DECISION_ROUTES.REVIEW);
+});
+
+test('trusted-news caution can never enter auto paper despite validated performance', () => {
+  const result = routeTradeDecision({
+    instrument,
+    assessment,
+    risk,
+    strategyEvidence: qualified,
+    configurationKey,
+    eventRisk: {
+      status: 'caution',
+      reasons: ['신뢰 언론 관련 보도 확인 필요'],
+    },
+    now,
+  });
+  assert.equal(result.route, DECISION_ROUTES.REVIEW);
+  assert.equal(result.automationEligible, false);
+  assert.equal(
+    result.components.find((item) => item.key === 'event')?.score,
+    3,
+  );
 });
 
 test('a hard event block overrides score and validated performance', () => {

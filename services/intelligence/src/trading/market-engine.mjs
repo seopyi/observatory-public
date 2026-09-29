@@ -20,7 +20,10 @@ import { classifyRegime, costModel, returnCorrelation } from './features.mjs';
 import { priceLimitState } from './price-limits.mjs';
 import { ensureBrokerPaperBook } from './broker-paper.mjs';
 import { syncAutoPaperTrades } from './auto-paper-trades.mjs';
-import { strategyConfigurationKey } from './validation-policy.mjs';
+import {
+  strategyConfigurationKey,
+  strategyEvidenceKey,
+} from './validation-policy.mjs';
 import { floorQuantity, quantityStep, roundQuantity } from './quantity.mjs';
 import { routeTradeDecision } from './decision-router.mjs';
 import {
@@ -55,6 +58,9 @@ export const MARKET_CONFIG = Object.freeze({
   correlationThreshold: 0.7,
   maxCorrelatedPct: 25,
   slippageIlliquidMultiple: 3,
+  // Breakout and trend entries skip names whose ATR is above this share of the
+  // price. Swing and B2 accounts carry the key but never read it.
+  maxAtrPct: 10,
   // 0 keeps the original binary gate: enter only in a clear uptrend. Above 0 it
   // opens the sideways regime at that fraction of the per-trade risk budget, so
   // a less certain market is traded smaller rather than not at all.
@@ -403,6 +409,7 @@ export function validateMarketConfig(input) {
     ['correlationThreshold', 0.3, 0.95],
     ['maxCorrelatedPct', 5, 100],
     ['slippageIlliquidMultiple', 1, 10],
+    ['maxAtrPct', 1, 50],
     ['sidewaysRiskMultiple', 0, 1],
   ]) {
     if (
@@ -1039,6 +1046,11 @@ export function updateMarketState(previous, frame, now = Date.now()) {
         )
       : assessInstrument(instrument, state.config),
   }));
+  // Rebuild derived promotion authorization before routing. This prevents a
+  // stale persisted permission from surviving for even one tick after its
+  // source ledger was removed or became ineligible. A second rebuild below
+  // incorporates outcomes closed during this frame.
+  if (!state.comparison) syncStrategyEvidenceFromRecommendations(state, now);
   // The hybrid router starts as a shadow decision layer. It explains how the
   // same setup would be split into review/watch/block and deliberately cannot
   // change the existing paper ledger until its policy is validated separately.
@@ -1063,7 +1075,12 @@ export function updateMarketState(previous, frame, now = Date.now()) {
           assessment: instrument.assessment,
           risk,
           strategyEvidence:
-            state.strategyEvidence?.[instrument.assessment.strategyId],
+            state.strategyEvidence?.[
+              strategyEvidenceKey(
+                instrument.assessment.strategyId,
+                instrument.market,
+              )
+            ],
           configurationKey,
           eventRisk: instrument.eventRisk,
           operational: {

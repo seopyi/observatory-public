@@ -3,11 +3,278 @@ import {
   DECISION_POLICY_VERSION,
   FORWARD_PROMOTION_CRITERIA,
   FORWARD_VALIDATION_POLICY,
+  MONTHLY_STABILITY_CRITERIA,
+  calendarDate,
   isCompletedWindow,
+  strategyEvidenceKey,
   strategyConfigurationKey,
+  tradingTimeZone,
+  validationCohortKey,
 } from './validation-policy.mjs';
 
 const finite = (value) => Number.isFinite(value);
+
+function wilsonInterval(wins, total, z = 1.96) {
+  if (!(total > 0)) return { low: null, high: null };
+  const rate = wins / total;
+  const denominator = 1 + (z * z) / total;
+  const center = (rate + (z * z) / (2 * total)) / denominator;
+  const margin =
+    (z / denominator) *
+    Math.sqrt((rate * (1 - rate)) / total + (z * z) / (4 * total * total));
+  return {
+    low: Math.max(0, center - margin),
+    high: Math.min(1, center + margin),
+  };
+}
+
+const mean = (values) =>
+  values.length
+    ? values.reduce((sum, value) => sum + value, 0) / values.length
+    : null;
+
+function median(values) {
+  if (!values.length) return null;
+  const ordered = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(ordered.length / 2);
+  return ordered.length % 2
+    ? ordered[middle]
+    : (ordered[middle - 1] + ordered[middle]) / 2;
+}
+
+function tCritical95(degreesOfFreedom) {
+  const table = [
+    null,
+    12.706,
+    4.303,
+    3.182,
+    2.776,
+    2.571,
+    2.447,
+    2.365,
+    2.306,
+    2.262,
+    2.228,
+    2.201,
+    2.179,
+    2.16,
+    2.145,
+    2.131,
+    2.12,
+    2.11,
+    2.101,
+    2.093,
+    2.086,
+    2.08,
+    2.074,
+    2.069,
+    2.064,
+    2.06,
+    2.056,
+    2.052,
+    2.048,
+    2.045,
+    2.042,
+  ];
+  return table[degreesOfFreedom] ?? 1.96;
+}
+
+function meanInterval95(values) {
+  if (values.length < 2) return { low: null, high: null };
+  const average = mean(values);
+  const variance =
+    values.reduce((sum, value) => sum + (value - average) ** 2, 0) /
+    (values.length - 1);
+  const margin =
+    tCritical95(values.length - 1) * Math.sqrt(variance / values.length);
+  return { low: average - margin, high: average + margin };
+}
+
+/**
+ * Mean with a standard error clustered by entry session. Signals that fire on
+ * the same day ride the same market, so counting them as independent makes the
+ * interval too narrow. With one trade per session it equals the plain interval.
+ */
+function clusteredMeanInterval95(values, clusterKeys) {
+  const clusters = new Map();
+  const average = mean(values);
+  values.forEach((value, index) =>
+    clusters.set(
+      clusterKeys[index],
+      (clusters.get(clusterKeys[index]) ?? 0) + (value - average),
+    ),
+  );
+  const count = clusters.size;
+  if (values.length < 2 || count < 2)
+    return { low: null, high: null, clusters: count };
+  const variance =
+    ((count / (count - 1)) *
+      [...clusters.values()].reduce((sum, value) => sum + value * value, 0)) /
+    (values.length * values.length);
+  const margin = tCritical95(count - 1) * Math.sqrt(variance);
+  return {
+    low: average - margin,
+    high: average + margin,
+    clusters: count,
+  };
+}
+
+const entrySession = (item, index) =>
+  item.sessionDate ??
+  calendarDate(item.marketAt ?? item.createdAt, tradingTimeZone(item.market)) ??
+  `row-${index}`;
+
+// More silent minutes than this inside a session is a hole in the record.
+// Liquid candidates print every minute; the thinnest skip up to about 18, and
+// those are confirmed harmless against the daily bar instead of trusted.
+const MAX_SILENT_MINUTES = 15;
+const SILENT_MS = MAX_SILENT_MINUTES * 60_000;
+const iso = (at) => new Date(at).toISOString();
+
+function sessionWindow(instrument, date) {
+  if (!date || instrument?.sessionDate !== date) return null;
+  const start = Date.parse(instrument.sessionStart ?? '');
+  const end = Date.parse(instrument.sessionEnd ?? '');
+  return finite(start) && finite(end) && end > start ? { start, end } : null;
+}
+
+/**
+ * Coverage starts at the recommendation's own quote. A row that had already
+ * seen bars before coverage existed cannot show its minutes were continuous,
+ * so it stays unknown and out of the statistics.
+ */
+function startCoverage(row, instrument) {
+  const from = Date.parse(row.marketAt ?? '');
+  if (row.outcome.lastBarAt || row.outcome.observedBars > 0 || !finite(from))
+    return { status: 'unknown', gaps: [] };
+  const timeZone =
+    instrument.exchangeTimezone ?? tradingTimeZone(row.market ?? null);
+  const date = calendarDate(from, timeZone);
+  const session = sessionWindow(instrument, date);
+  return {
+    status: 'complete',
+    timeZone,
+    cursorAt: iso(from),
+    cursorDate: date,
+    cursorSessionEnd: session ? iso(session.end) : null,
+    gaps: [],
+  };
+}
+
+function addGap(coverage, date, from, to) {
+  const existing = date
+    ? coverage.gaps.find((gap) => gap.date === date && gap.status === 'pending')
+    : null;
+  if (existing) {
+    existing.to = to == null ? null : iso(to);
+    return;
+  }
+  coverage.gaps.push({
+    date,
+    from: from == null ? null : iso(from),
+    to: to == null ? null : iso(to),
+    status: date ? 'pending' : 'missing',
+  });
+}
+
+/**
+ * Move the coverage cursor to `at` and write down any trading time that went
+ * unseen on the way: silence inside a session, the unseen end of the previous
+ * session, sessions skipped entirely (the daily bars list every trading day,
+ * holidays included), and the unseen start of the new session.
+ */
+function advanceCoverage(coverage, at, instrument) {
+  if (!coverage?.cursorAt || !finite(at)) return;
+  const cursor = Date.parse(coverage.cursorAt);
+  if (!(at > cursor)) return;
+  const date = calendarDate(at, coverage.timeZone);
+  if (date === coverage.cursorDate) {
+    if (at - cursor > SILENT_MS + 60_000) addGap(coverage, date, cursor, at);
+  } else {
+    const tailEnd = Date.parse(coverage.cursorSessionEnd ?? '');
+    if (!(finite(tailEnd) && tailEnd - (cursor + 60_000) <= SILENT_MS))
+      addGap(
+        coverage,
+        coverage.cursorDate,
+        cursor,
+        finite(tailEnd) ? tailEnd : null,
+      );
+    const daily = instrument?.bars ?? [];
+    if (!daily.length) addGap(coverage, null, cursor, at);
+    for (const day of new Set(
+      daily
+        .map((bar) => bar.date)
+        .filter((day) => day > coverage.cursorDate && day < date),
+    ))
+      addGap(coverage, day, null, null);
+    const session = sessionWindow(instrument, date);
+    if (!(session && at - session.start <= SILENT_MS))
+      addGap(coverage, date, session?.start ?? null, at);
+    coverage.cursorDate = date;
+    coverage.cursorSessionEnd = session ? iso(session.end) : null;
+  }
+  coverage.cursorAt = iso(at);
+}
+
+/**
+ * A hole is harmless only if that session's confirmed daily range never reached
+ * the stop or the target. If it did, nobody knows what happened inside the hole,
+ * so the outcome is kept for live management but left out of the statistics.
+ *
+ * One level is exempt on the day a stop or target exit fired: the daily range
+ * holds that exit by definition, and reaching the same level earlier inside the
+ * hole ends the outcome the same way. A target fills at the target either way;
+ * a stop recorded late fills at a worse open, so the exemption can only make a
+ * result look worse, never better. Otherwise the check is strict: on the entry
+ * or exit day the range also holds prices from outside the outcome, and those
+ * can only cost a sample, never add a wrong one.
+ */
+function verifyCoverage(outcome, instrument) {
+  const coverage = outcome.coverage;
+  if (!coverage?.gaps?.some((gap) => gap.status === 'pending')) return;
+  const daily = instrument?.bars ?? [];
+  const latest = daily.reduce(
+    (max, bar) => (bar.date > max ? bar.date : max),
+    '',
+  );
+  const exitDate =
+    outcome.status === 'closed' && ['stop', 'target'].includes(outcome.exitKind)
+      ? calendarDate(outcome.closedAt, coverage.timeZone)
+      : null;
+  for (const gap of coverage.gaps) {
+    if (gap.status !== 'pending') continue;
+    const day = daily.find((bar) => bar.date === gap.date);
+    if (!day) {
+      if (latest > gap.date) gap.status = 'missing';
+      continue;
+    }
+    if (!(finite(day.low) && finite(day.high))) {
+      gap.status = 'missing';
+      continue;
+    }
+    const exempt = gap.date === exitDate ? outcome.exitKind : null;
+    gap.dailyLow = day.low;
+    gap.dailyHigh = day.high;
+    gap.status =
+      (exempt !== 'stop' && day.low <= outcome.plan.stopPrice) ||
+      (exempt !== 'target' && day.high >= outcome.plan.targetPrice)
+        ? 'crossed'
+        : 'clear';
+  }
+}
+
+function coverageStatus(coverage) {
+  if (!coverage || coverage.status === 'unknown') return 'unknown';
+  const gaps = coverage.gaps ?? [];
+  if (gaps.some((gap) => ['crossed', 'missing'].includes(gap.status)))
+    return 'unverified';
+  if (gaps.some((gap) => gap.status === 'pending')) return 'pending';
+  return gaps.length ? 'verified' : 'complete';
+}
+
+/** Only outcomes whose every traded minute was seen, or proven irrelevant, count. */
+const coverageTrusted = (item) =>
+  ['complete', 'verified'].includes(item.outcome?.coverage?.status);
 
 function netR(plan, marketExitPrice, costMultiple = 1) {
   if (!(plan?.initialRisk > 0 && marketExitPrice > 0)) return null;
@@ -39,10 +306,20 @@ function updateRows(rows, instruments, now, onTransition = () => {}) {
   const current = new Map(instruments.map((item) => [item.symbol, item]));
   for (const recommendation of rows) {
     const outcome = recommendation.outcome;
-    if (!outcome || outcome.status !== 'open') continue;
-    const previousStatus = outcome.status;
+    if (!outcome) continue;
     const instrument = current.get(recommendation.symbol);
     if (!instrument) continue;
+    // A closed outcome can still owe a coverage check: the daily bar that
+    // settles a hole arrives the session after the hole.
+    if (outcome.status !== 'open') {
+      if (outcome.coverage) {
+        verifyCoverage(outcome, instrument);
+        outcome.coverage.status = coverageStatus(outcome.coverage);
+      }
+      continue;
+    }
+    const previousStatus = outcome.status;
+    outcome.coverage ??= startCoverage(recommendation, instrument);
     const unseen = (instrument.intraday?.oneMinute ?? [])
       .filter((bar) => {
         const at = Date.parse(bar.at);
@@ -54,6 +331,7 @@ function updateRows(rows, instruments, now, onTransition = () => {}) {
       })
       .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
     for (const bar of unseen) {
+      advanceCoverage(outcome.coverage, Date.parse(bar.at), instrument);
       outcome.lastBarAt = bar.at;
       outcome.observedBars = (outcome.observedBars ?? 0) + 1;
       outcome.maxFavorableR = Math.max(
@@ -87,23 +365,26 @@ function updateRows(rows, instruments, now, onTransition = () => {}) {
         break;
       }
     }
-    if (
+    const quoteUsable =
       outcome.status === 'open' &&
-      instrument.eventRisk?.status === 'blocked' &&
       instrument.state === 'ready' &&
       instrument.price > 0 &&
-      Date.parse(instrument.at ?? '') > Date.parse(recommendation.marketAt)
-    ) {
-      close(outcome, 'event_block', instrument.price, instrument.at);
+      Date.parse(instrument.at ?? '') > Date.parse(recommendation.marketAt);
+    const quoteExit = !quoteUsable
+      ? null
+      : instrument.eventRisk?.status === 'blocked'
+        ? 'event_block'
+        : now >= Date.parse(outcome.maxHoldingAt)
+          ? 'max_holding'
+          : null;
+    if (quoteExit) {
+      // The quote that closes the outcome must also close its coverage, or a
+      // hole just before it would never be written down.
+      advanceCoverage(outcome.coverage, Date.parse(instrument.at), instrument);
+      close(outcome, quoteExit, instrument.price, instrument.at);
     }
-    if (
-      outcome.status === 'open' &&
-      now >= Date.parse(outcome.maxHoldingAt) &&
-      instrument.state === 'ready' &&
-      instrument.price > 0 &&
-      Date.parse(instrument.at ?? '') > Date.parse(recommendation.marketAt)
-    )
-      close(outcome, 'max_holding', instrument.price, instrument.at);
+    verifyCoverage(outcome, instrument);
+    outcome.coverage.status = coverageStatus(outcome.coverage);
     if (outcome.status !== previousStatus) onTransition(recommendation);
   }
 }
@@ -136,7 +417,12 @@ const stats = (items) => {
       Date.parse(a.outcome?.closedAt ?? a.createdAt ?? '') -
       Date.parse(b.outcome?.closedAt ?? b.createdAt ?? ''),
   );
-  const values = ordered.map((item) => item.outcome.r).filter(finite);
+  const measured = ordered.filter((item) => finite(item.outcome.r));
+  const values = measured.map((item) => item.outcome.r);
+  const averageRInterval95 = clusteredMeanInterval95(
+    values,
+    measured.map(entrySession),
+  );
   const wins = values.filter((value) => value > 0);
   const losses = values.filter((value) => value < 0);
   const grossWin = wins.reduce((sum, value) => sum + value, 0);
@@ -152,12 +438,18 @@ const stats = (items) => {
   const doubleCostValues = ordered
     .map((item) => netR(item.outcome.plan, item.outcome.exitMarketPrice, 2))
     .filter(finite);
+  const winRateInterval95 = wilsonInterval(wins.length, values.length);
   return {
     count: values.length,
     winRate: values.length ? wins.length / values.length : null,
+    winRateLow95: winRateInterval95.low,
+    winRateHigh95: winRateInterval95.high,
     averageR: values.length
       ? values.reduce((sum, value) => sum + value, 0) / values.length
       : null,
+    averageRLow95: averageRInterval95.low,
+    averageRHigh95: averageRInterval95.high,
+    entrySessions: averageRInterval95.clusters,
     totalR: values.reduce((sum, value) => sum + value, 0),
     profitFactor: grossLoss > 0 ? grossWin / grossLoss : null,
     profitFactorUnbounded: values.length > 0 && grossLoss === 0 && grossWin > 0,
@@ -178,7 +470,89 @@ const groupedStats = (items, key) => {
   );
 };
 
-function promotionEvidence(rows, now, configurationKey) {
+function monthlyStability(forward, windows) {
+  const orderedMonths = Object.keys(windows).sort();
+  const totals = orderedMonths.map((window) => windows[window].totalR);
+  const completedMonths = orderedMonths.length;
+  const closedTrades = forward.length;
+  const regimes = new Set(
+    forward.map((item) => item.regimeCode).filter(Boolean),
+  ).size;
+  const checks = [
+    {
+      id: 'closedTrades',
+      passed: closedTrades >= MONTHLY_STABILITY_CRITERIA.closedTrades,
+    },
+    {
+      id: 'completedMonths',
+      passed: completedMonths >= MONTHLY_STABILITY_CRITERIA.completedMonths,
+    },
+    {
+      id: 'regimes',
+      passed: regimes >= MONTHLY_STABILITY_CRITERIA.regimes,
+    },
+  ];
+  const ready = checks.every((item) => item.passed);
+  const mature =
+    ready &&
+    closedTrades >= MONTHLY_STABILITY_CRITERIA.matureClosedTrades &&
+    completedMonths >= MONTHLY_STABILITY_CRITERIA.matureCompletedMonths;
+  const interval95 = ready ? meanInterval95(totals) : { low: null, high: null };
+  const positiveMonths = totals.filter((value) => value > 0).length;
+  const positiveMonthRate = completedMonths
+    ? positiveMonths / completedMonths
+    : null;
+  const positiveAfterUncertainty =
+    ready &&
+    interval95.low > 0 &&
+    positiveMonthRate >= 2 / 3 &&
+    orderedMonths.every((window) => windows[window].doubleCostTotalR > 0);
+  const status = !ready
+    ? 'collecting'
+    : mature
+      ? positiveAfterUncertainty
+        ? 'mature_positive'
+        : 'mature_unstable'
+      : positiveAfterUncertainty
+        ? 'provisional_positive'
+        : 'not_stable';
+  const missing = checks.filter((item) => !item.passed).map((item) => item.id);
+  return {
+    status,
+    ready,
+    mature,
+    unit: 'R',
+    portfolioReturnAvailable: false,
+    closedTrades,
+    completedMonths,
+    regimes,
+    positiveMonths,
+    positiveMonthRate,
+    meanMonthlyR: ready ? mean(totals) : null,
+    medianMonthlyR: ready ? median(totals) : null,
+    worstMonthlyR: ready ? Math.min(...totals) : null,
+    bestMonthlyR: ready ? Math.max(...totals) : null,
+    meanMonthlyRLow95: interval95.low,
+    meanMonthlyRHigh95: interval95.high,
+    positiveAfterUncertainty,
+    missing,
+    checks,
+    claim: ready
+      ? positiveAfterUncertainty
+        ? `완료 ${completedMonths}개월의 거래 위험단위 합계는 불확실성과 비용 2배 검사 후에도 양수입니다. 이는 계좌 월수익률이 아닙니다.`
+        : `완료 ${completedMonths}개월의 연구값은 있지만 월별 손익을 안정적이라고 판단할 수 없습니다.`
+      : `월수익 범위를 산출하지 않습니다. 현재 완료 ${completedMonths}개월·${closedTrades}건·${regimes}개 국면이며 최소 ${MONTHLY_STABILITY_CRITERIA.completedMonths}개월·${MONTHLY_STABILITY_CRITERIA.closedTrades}건·${MONTHLY_STABILITY_CRITERIA.regimes}개 국면이 필요합니다.`,
+  };
+}
+
+function promotionEvidence(
+  rows,
+  now,
+  configurationKey,
+  { evidenceKey, strategyId, market },
+) {
+  const expectedCohortKey = validationCohortKey(configurationKey, market);
+  const expectedTimeZone = tradingTimeZone(market);
   const forward = rows.filter(
     (item) =>
       item.evaluation?.policyVersion === FORWARD_VALIDATION_POLICY &&
@@ -186,7 +560,18 @@ function promotionEvidence(rows, now, configurationKey) {
       Boolean(configurationKey) &&
       item.evaluation?.configurationKey === configurationKey &&
       item.evaluation?.frozenAtCreation === true &&
-      isCompletedWindow(item.evaluation?.window, now),
+      item.evaluation?.windowBasis === 'exchange_session' &&
+      item.evaluation?.fullWindowEligible === true &&
+      item.evaluation?.cohortKey === expectedCohortKey &&
+      Boolean(item.evaluation?.cohortStartedAt) &&
+      Boolean(item.evaluation?.eligibleFromWindow) &&
+      item.evaluation?.window >= item.evaluation?.eligibleFromWindow &&
+      item.evaluation?.marketTimeZone === expectedTimeZone &&
+      isCompletedWindow(
+        item.evaluation?.window,
+        now,
+        item.evaluation?.marketTimeZone,
+      ),
   );
   const result = stats(forward);
   const windows = groupedStats(forward, (item) => item.evaluation.window);
@@ -194,6 +579,7 @@ function promotionEvidence(rows, now, configurationKey) {
     (item) => item.count > 0 && item.totalR > 0,
   ).length;
   const completedWindows = Object.keys(windows).length;
+  const stability = monthlyStability(forward, windows);
   const checks = [
     {
       id: 'closedTrades',
@@ -203,6 +589,12 @@ function promotionEvidence(rows, now, configurationKey) {
       id: 'averageR',
       passed:
         (result.averageR ?? -Infinity) >= FORWARD_PROMOTION_CRITERIA.averageR,
+    },
+    {
+      id: 'averageRLow95',
+      passed:
+        (result.averageRLow95 ?? -Infinity) >
+        FORWARD_PROMOTION_CRITERIA.averageRLow95,
     },
     {
       id: 'profitFactor',
@@ -222,6 +614,9 @@ function promotionEvidence(rows, now, configurationKey) {
     },
   ];
   return {
+    evidenceKey,
+    strategyId,
+    market,
     policyVersion: FORWARD_VALIDATION_POLICY,
     decisionPolicyVersion: DECISION_POLICY_VERSION,
     configurationKey,
@@ -229,14 +624,36 @@ function promotionEvidence(rows, now, configurationKey) {
     eligible: checks.every((item) => item.passed),
     closedTrades: result.count,
     averageR: result.averageR,
+    averageRLow95: result.averageRLow95,
+    entrySessions: result.entrySessions,
     profitFactor: result.profitFactor,
     profitFactorUnbounded: result.profitFactorUnbounded,
     doubleCostCumulativeR: result.doubleCostTotalR,
     maxDrawdownR: result.maxDrawdownR,
     completedWindows,
     positiveWindows,
+    monthlyStability: stability,
     checks,
   };
+}
+
+/**
+ * Closed results split into the ones the statistics may use and the ones held
+ * back because part of their path went unseen.
+ */
+function measuredRows(rows) {
+  const closed = rows.filter(
+    (item) => item.outcome?.status === 'closed' && finite(item.outcome.r),
+  );
+  const coverageExcluded = { pending: 0, unverified: 0, unknown: 0 };
+  for (const item of closed) {
+    if (coverageTrusted(item)) continue;
+    const status = item.outcome.coverage?.status;
+    coverageExcluded[
+      status === 'pending' || status === 'unverified' ? status : 'unknown'
+    ] += 1;
+  }
+  return { measured: closed.filter(coverageTrusted), coverageExcluded };
 }
 
 export function summarizeRecommendationOutcomes(
@@ -244,9 +661,7 @@ export function summarizeRecommendationOutcomes(
   now = Date.now(),
   configurationKey = null,
 ) {
-  const measured = recommendations.filter(
-    (item) => item.outcome?.status === 'closed' && finite(item.outcome.r),
-  );
+  const { measured, coverageExcluded } = measuredRows(recommendations);
   const byVerdict = {};
   for (const verdict of ['approve', 'reject', 'hold', 'unreviewed']) {
     const rows = measured.filter(
@@ -254,16 +669,28 @@ export function summarizeRecommendationOutcomes(
     );
     byVerdict[verdict] = stats(rows);
   }
-  const strategies = new Set(
-    recommendations.map((item) => item.strategyId).filter(Boolean),
-  );
+  const strategyMarkets = new Map();
+  for (const item of recommendations) {
+    const evidenceKey = strategyEvidenceKey(item.strategyId, item.market);
+    if (!evidenceKey || strategyMarkets.has(evidenceKey)) continue;
+    strategyMarkets.set(evidenceKey, {
+      evidenceKey,
+      strategyId: item.strategyId,
+      market: item.market,
+    });
+  }
   const promotionByStrategy = Object.fromEntries(
-    [...strategies].map((strategyId) => [
-      strategyId,
+    [...strategyMarkets.values()].map((scope) => [
+      scope.evidenceKey,
       promotionEvidence(
-        measured.filter((item) => item.strategyId === strategyId),
+        measured.filter(
+          (item) =>
+            strategyEvidenceKey(item.strategyId, item.market) ===
+            scope.evidenceKey,
+        ),
         now,
         configurationKey,
+        scope,
       ),
     ]),
   );
@@ -274,6 +701,7 @@ export function summarizeRecommendationOutcomes(
     ambiguous: recommendations.filter(
       (item) => item.outcome?.status === 'ambiguous',
     ).length,
+    coverageExcluded,
     byVerdict,
     byStrategy: groupedStats(measured, (item) => item.strategyId),
     byRegime: groupedStats(measured, (item) => item.regimeCode),
@@ -283,6 +711,7 @@ export function summarizeRecommendationOutcomes(
     validationPolicy: {
       id: FORWARD_VALIDATION_POLICY,
       criteria: FORWARD_PROMOTION_CRITERIA,
+      monthlyStabilityCriteria: MONTHLY_STABILITY_CRITERIA,
       currentWindowExcluded: true,
     },
     claim:
@@ -293,12 +722,11 @@ export function summarizeRecommendationOutcomes(
 }
 
 export function summarizeAutoPaperOutcomes(trades = []) {
-  const measured = trades.filter(
-    (item) => item.outcome?.status === 'closed' && finite(item.outcome.r),
-  );
+  const { measured, coverageExcluded } = measuredRows(trades);
   const result = stats(measured);
   return {
     ...result,
+    coverageExcluded,
     awaitingEntry: trades.filter((item) => item.status === 'awaiting_entry')
       .length,
     open: trades.filter((item) => item.outcome?.status === 'open').length,
@@ -324,11 +752,12 @@ export function syncStrategyEvidenceFromRecommendations(
     now,
     strategyConfigurationKey(state.config),
   );
-  state.strategyEvidence ??= {};
-  for (const [strategyId, evidence] of Object.entries(
-    summary.promotionByStrategy,
-  ))
-    state.strategyEvidence[strategyId] = evidence;
+  // This is derived authorization, not durable user input. Rebuild it from the
+  // current immutable forward ledger so deleted, migrated or reconfigured rows
+  // can never leave an orphaned automation permission behind.
+  state.strategyEvidence = {};
+  for (const evidence of Object.values(summary.promotionByStrategy))
+    state.strategyEvidence[evidence.evidenceKey] = evidence;
   return summary;
 }
 

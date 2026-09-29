@@ -187,6 +187,37 @@ test('an eligible stock retained for another portfolio reports candidate exclusi
     assert.doesNotMatch(account.events[0].reason, /한도 도달/);
   }
 });
+test('breakout and trend entries skip a name whose ATR is over a tenth of its price', () => {
+  const calm = instrument(at);
+  // ATR 12 on a 105 price: an 11.4% daily range, a 17% stop at 1.5 ATR.
+  const wild = instrument(at, { features: { ...calm.features, atr14: 12 } });
+  const assess = (stock, config = MARKET_CONFIG, selection) =>
+    strategyAssessment(stock, config, [benchmark(at)], at, selection);
+  assert.equal(assess(calm).eligible, true);
+  const blocked = assess(wild);
+  assert.equal(blocked.eligible, false);
+  for (const id of ['breakout', 'momentum']) {
+    const candidate = blocked.candidates.find((item) => item.id === id);
+    assert.deepEqual(
+      candidate.checks.filter((item) => !item.passed).map((item) => item.label),
+      ['일간 변동폭(ATR)이 가격의 10% 이하'],
+    );
+  }
+  // Frozen B2 and swing rules never read the cap.
+  for (const [config, selection] of [
+    [SWING_CONFIG, SWING_STRATEGY],
+    [B2_SIGNALS_CONFIG, SWING_STRATEGY],
+  ])
+    assert.equal(
+      assess(wild, config, selection).eligible,
+      assess(calm, config, selection).eligible,
+    );
+  // A research replay without the key keeps the old, uncapped rule.
+  const { maxAtrPct, ...uncapped } = MARKET_CONFIG;
+  assert.equal(maxAtrPct, 10);
+  assert.equal(assess(wild, uncapped).eligible, true);
+});
+
 test('ATR sizing shrinks with volatility and respects total risk and sector exposure', () => {
   const stock = instrument(at),
     assessment = strategyAssessment(stock, MARKET_CONFIG, [benchmark(at)], at);
