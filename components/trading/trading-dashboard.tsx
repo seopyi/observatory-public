@@ -64,11 +64,56 @@ const decisionRouteClass = (route?: string) =>
   })[route ?? ''] ?? 'watch';
 const eventRiskLabel = (status?: string) =>
   ({
-    clear: '공식 공시 위험 없음',
-    caution: '공시 내용 직접 확인',
+    clear: '활성 공시·뉴스 위험 없음',
+    caution: '공시·뉴스 직접 확인',
     blocked: '중대 공시로 거래 금지',
     unknown: '공시 수집 확인 필요',
   })[status ?? 'unknown'];
+const newsMatchLabel = (basis: string) =>
+  ({
+    'stock-code': '종목코드 일치',
+    'company-name': '회사명 경계 일치',
+    'ticker-tag': '명시적 티커 표기 일치',
+  })[basis] ?? '연결 근거 미확인';
+const confidenceRange = (low: number | null, high: number | null) =>
+  low == null || high == null
+    ? '표본 대기'
+    : `${(low * 100).toFixed(0)}~${(high * 100).toFixed(0)}%`;
+const monthlyStabilityLabel = (status: string) =>
+  ({
+    collecting: '표본 수집 중',
+    provisional_positive: '예비 양수',
+    not_stable: '안정성 미확인',
+    mature_positive: '12개월 양수 근거',
+    mature_unstable: '12개월 불안정',
+  })[status] ?? '판단 대기';
+const brokerPaperLabel = (status?: TradingSnapshot['brokerPaperSafety']) => {
+  if (status && !status.readiness.configurationValid)
+    return 'KIS 모의설정 불완전';
+  if (!status?.readiness.credentialsConfigured) return 'KIS 모의키 미설정';
+  if (!status.readiness.brokerConnected) return 'KIS 모의 연결 확인 필요';
+  if (!status.readiness.approvedMarketData) return 'KIS 거래시세 확인 필요';
+  if (!status.readiness.accountReadReady) return 'KIS 계좌조회 확인 필요';
+  if (!status.readiness.paperSubmissionEnabled) return 'KIS 조회 전용';
+  if (status.activeKillSwitches > 0) return '비상정지 작동 중';
+  if (!status.submissionReady) return '계좌 대사 확인 필요';
+  return 'KIS 모의주문 준비';
+};
+const brokerPaperDiagnostic = (
+  status?: TradingSnapshot['brokerPaperSafety'],
+) => {
+  if (!status) return null;
+  const readiness = status.readiness;
+  if (!readiness.configurationValid)
+    return 'KIS 모의투자 설정이 일부만 입력됐거나 계좌 형식이 올바르지 않습니다.';
+  if (readiness.connectionErrorCode)
+    return `KIS 인증·연결 점검 실패 (${readiness.connectionErrorCode})`;
+  if (readiness.marketDataErrorCode)
+    return `KIS 국내·미국 거래시세 점검 실패 (${readiness.marketDataErrorCode})`;
+  if (readiness.accountErrorCode)
+    return `KIS 잔고·미체결·체결 읽기 점검 실패 (${readiness.accountErrorCode})`;
+  return null;
+};
 const hasFreshMinute = (
   data: TradingSnapshot | null,
   symbol: string,
@@ -513,6 +558,12 @@ export function TradingDashboard() {
             stop: '자동 실행을 중단했습니다. 보유 내역은 유지됩니다.',
             configure: '운용 설정을 저장했습니다.',
             review: '추천 판단을 기록했습니다. 새 시세에서 다시 검증합니다.',
+            broker_baseline:
+              '비어 있는 KIS 모의계좌의 대사 기준점을 승인했습니다.',
+            broker_release_kill_switch:
+              '복구 상태를 확인하고 broker paper 비상정지를 해제했습니다.',
+            broker_resolve_unknown_cancel:
+              '브로커 조회에서 사라진 취소 주문을 마감했습니다. 다음 대사 일치를 확인해 주세요.',
           } as Record<string, string>
         )[action] ?? '완료했습니다.',
       );
@@ -536,6 +587,9 @@ export function TradingDashboard() {
     checkedAt - Date.parse(data.marketData.checkedAt) > 150_000;
   const recommendations = data?.recommendations ?? [];
   const autoPaperTrades = data?.autoPaperTrades ?? [];
+  const validationScopes = Object.values(
+    data?.recommendationPerformance?.promotionByStrategy ?? {},
+  ).sort((a, b) => a.evidenceKey.localeCompare(b.evidenceKey));
   const visibleRecommendations = [
     ...recommendations.filter((item) =>
       ['pending', 'held', 'approved_pending_revalidation'].includes(
@@ -676,11 +730,17 @@ export function TradingDashboard() {
             <h1>자동매매 실험실</h1>
           </div>
         </div>
-        {/* Full-page navigation avoids vinext's failing client navigation handler. */}
-        {/* oxlint-disable-next-line next/no-html-link-for-pages */}
-        <a href="/" className="trading-back">
-          <ArrowLeft size={16} /> 관측소로 돌아가기
-        </a>
+        <div className="trading-header-links">
+          {/* Full-page navigation avoids vinext's failing client navigation handler. */}
+          {/* oxlint-disable-next-line next/no-html-link-for-pages */}
+          <a href="/portfolio" className="trading-back">
+            <Wallet size={16} /> 내 모의계좌
+          </a>
+          {/* oxlint-disable-next-line next/no-html-link-for-pages */}
+          <a href="/" className="trading-back">
+            <ArrowLeft size={16} /> 관측소로 돌아가기
+          </a>
+        </div>
       </header>
       <section className="trading-control">
         <div>
@@ -689,7 +749,8 @@ export function TradingDashboard() {
           <p>
             한국·미국 상장 목록에서 후보를 선별하고, 후보·보유 종목의 시장
             상태·가격·거래량을 약 60초마다 확인합니다. 공개 참고 시세로 모의
-            체결하며, 실제 증권사 주문은 전송하지 않습니다.
+            체결하며, 실계좌 주문은 전송하지 않습니다. KIS 모의주문은 별도 안전
+            승격을 모두 통과했을 때만 전송합니다.
           </p>
         </div>
         <div className="trading-actions">
@@ -740,10 +801,7 @@ export function TradingDashboard() {
           약 {data?.marketData?.intervalSeconds ?? 60}초 간격
         </span>
         <span>
-          실제 주문 꺼짐 · 증권사 paper{' '}
-          {data?.brokerPaperSafety?.submissionReady
-            ? '제출 준비'
-            : '연결 준비 전'}
+          실계좌 주문 꺼짐 · {brokerPaperLabel(data?.brokerPaperSafety)}
         </span>
         <button
           aria-label={refreshing ? '상태 새로고침 중' : '상태 새로고침'}
@@ -759,6 +817,221 @@ export function TradingDashboard() {
           들어오기 전까지 체결하지 않습니다.
         </div>
       )}
+      {data?.brokerPaperSafety &&
+        (data.brokerPaperSafety.readiness.credentialsConfigured ||
+          !data.brokerPaperSafety.readiness.configurationValid) && (
+          <section
+            className="broker-paper-panel"
+            aria-label="KIS 모의계좌 안전 확인"
+          >
+            <div>
+              <strong>KIS 모의계좌 안전 확인</strong>
+              <p>
+                실계좌 주문은 항상 꺼져 있습니다. KIS 모의주문은 서버의 별도
+                승격 스위치를 따르며, 보유·당일 체결·외부 미체결이 모두 0인 전용
+                모의계좌만 기준점으로 승인할 수 있습니다.
+              </p>
+              <p className="trading-muted">
+                연동 규격 확인{' '}
+                {data.brokerPaperSafety.readiness.contractVerifiedAt ?? '대기'}{' '}
+                · 최근 자동 점검{' '}
+                {datedTime(data.brokerPaperSafety.readiness.checkedAt)}
+              </p>
+            </div>
+            {brokerPaperDiagnostic(data.brokerPaperSafety) && (
+              <div className="trading-error" role="alert">
+                {brokerPaperDiagnostic(data.brokerPaperSafety)} · 비밀값은
+                화면과 원장에 저장하지 않았습니다.
+              </div>
+            )}
+            <div className="broker-paper-next-step">
+              <strong>{data.brokerPaperSafety.oneShareRehearsal.title}</strong>
+              <span>{data.brokerPaperSafety.oneShareRehearsal.detail}</span>
+            </div>
+            <div className="broker-paper-performance">
+              <div>
+                <strong>실제 모의계좌 월수익 측정</strong>
+                <span>
+                  일별 순자산{' '}
+                  {data.brokerPaperSafety.performance.dailySnapshots}
+                  회 · 종료 월{' '}
+                  {data.brokerPaperSafety.performance.completedMonths}
+                  개 · 검증 가능 월{' '}
+                  {data.brokerPaperSafety.performance.qualifiedMonths}개
+                </span>
+              </div>
+              <p>
+                KIS 현금과 보유주식 평가액을 합산합니다. 월초·월말과 15일 이상의
+                평일 기록, 7일 이하 공백, 전 구간 계좌 대사 일치를 모두 만족한
+                달만 수익률 근거로 인정합니다.
+              </p>
+              <div className="broker-paper-performance-grid">
+                {data.brokerPaperSafety.performance.accounts.map((account) => (
+                  <article key={account.accountId}>
+                    <strong>
+                      {account.currency === 'KRW' ? '국내 KRW' : '미국 USD'}
+                    </strong>
+                    <span>
+                      {account.valuationReady &&
+                      account.latestEquity !== null &&
+                      account.currency
+                        ? `최근 순자산 ${money(account.latestEquity, account.currency)}`
+                        : '평가액 수집 대기'}
+                    </span>
+                    <span>
+                      일별 {account.dailySnapshots}회 · 이번 달{' '}
+                      {account.collectingMonth.observedDays}일 · 검증 월{' '}
+                      {account.qualifiedMonthCount}개
+                    </span>
+                    {account.latestQualifiedMonth?.returnPct !== null &&
+                    account.latestQualifiedMonth ? (
+                      <span>
+                        최근 검증 {account.latestQualifiedMonth.month} · 수익률{' '}
+                        {account.latestQualifiedMonth.returnPct > 0 ? '+' : ''}
+                        {account.latestQualifiedMonth.returnPct.toFixed(2)}% ·
+                        최대낙폭{' '}
+                        {account.latestQualifiedMonth.maxDrawdownPct.toFixed(2)}
+                        %
+                      </span>
+                    ) : (
+                      <span>첫 완전한 월이 끝날 때까지 수집 중</span>
+                    )}
+                  </article>
+                ))}
+              </div>
+            </div>
+            <div className="broker-paper-accounts">
+              {data.brokerPaperSafety.accounts.length === 0 && (
+                <p>
+                  KIS 계좌 관측값을 아직 받지 못했습니다. 연결 상태를 확인해
+                  주세요.
+                </p>
+              )}
+              {data.brokerPaperSafety.accounts.map((account) => (
+                <article key={account.accountId}>
+                  <div>
+                    <strong>
+                      {account.currency === 'KRW' ? '국내 KRW' : '미국 USD'}
+                    </strong>
+                    <span>
+                      보유 {account.positions} · 미체결 {account.openOrders} ·
+                      당일 체결 {account.executions}
+                      {account.unknownOrders > 0
+                        ? ` · 원인 불명 ${account.unknownOrders}`
+                        : ''}
+                    </span>
+                  </div>
+                  <span>
+                    {account.baselineAt
+                      ? account.reconciliationStatus === 'matched'
+                        ? '대사 일치'
+                        : '대사 확인 필요'
+                      : account.cleanForBaseline && account.observationFresh
+                        ? '기준점 승인 필요'
+                        : !account.observationFresh
+                          ? '최신 계좌 조회 필요'
+                          : '계좌를 먼저 비워야 함'}
+                  </span>
+                  {!account.baselineAt && (
+                    <Button
+                      variant="outline"
+                      disabled={
+                        busy ||
+                        !account.cleanForBaseline ||
+                        !account.observationFresh
+                      }
+                      onClick={() =>
+                        void act('broker_baseline', {
+                          accountId: account.accountId,
+                          actor: 'local-owner',
+                          reason:
+                            '전용 모의계좌의 보유·당일 체결·외부 미체결 0건을 화면에서 확인함',
+                        })
+                      }
+                    >
+                      빈 계좌 기준점 승인
+                    </Button>
+                  )}
+                  {account.resolvableUnknownCancelOrderIds?.[0] && (
+                    <Button
+                      variant="outline"
+                      disabled={
+                        busy ||
+                        !account.observationFresh ||
+                        account.openOrders !== 0 ||
+                        account.reconciliationStatus !== 'blocked'
+                      }
+                      onClick={() =>
+                        void act('broker_resolve_unknown_cancel', {
+                          clientOrderId:
+                            account.resolvableUnknownCancelOrderIds[0],
+                          actor: 'local-owner',
+                          reason:
+                            '최신 KIS 조회에서 해당 주문이 미체결 목록에 없고 취소 주문 1건 외의 대사 차이가 없음을 화면에서 확인함',
+                        })
+                      }
+                    >
+                      확인된 취소 주문 마감
+                    </Button>
+                  )}
+                </article>
+              ))}
+            </div>
+            {data.brokerPaperSafety.killSwitches.length > 0 && (
+              <div className="broker-paper-switches">
+                <strong>활성 비상정지</strong>
+                {data.brokerPaperSafety.killSwitches.map((item) => {
+                  const account = data.brokerPaperSafety?.accounts.find(
+                    (candidate) => candidate.accountId === item.id,
+                  );
+                  const allMatched =
+                    data.brokerPaperSafety!.accounts.length > 0 &&
+                    data.brokerPaperSafety!.accounts.every(
+                      (candidate) =>
+                        candidate.reconciliationStatus === 'matched' &&
+                        candidate.observationFresh &&
+                        candidate.unknownOrders === 0,
+                    );
+                  const recovered =
+                    item.scope === 'account'
+                      ? data.brokerPaperSafety!.readiness.brokerConnected &&
+                        data.brokerPaperSafety!.readiness.approvedMarketData &&
+                        data.brokerPaperSafety!.readiness.accountReadReady &&
+                        account?.reconciliationStatus === 'matched' &&
+                        account.observationFresh &&
+                        account.unknownOrders === 0
+                      : ['system', 'strategy'].includes(item.scope)
+                        ? data.brokerPaperSafety!.readiness.brokerConnected &&
+                          data.brokerPaperSafety!.readiness
+                            .approvedMarketData &&
+                          data.brokerPaperSafety!.readiness.accountReadReady &&
+                          allMatched
+                        : false;
+                  return (
+                    <article key={`${item.scope}:${item.id ?? 'all'}`}>
+                      <span>{item.reason}</span>
+                      <Button
+                        variant="outline"
+                        disabled={busy || !recovered}
+                        onClick={() =>
+                          void act('broker_release_kill_switch', {
+                            scope: item.scope,
+                            ...(item.id ? { targetId: item.id } : {}),
+                            actor: 'local-owner',
+                            reason:
+                              '화면에서 KIS 연결과 계좌 대사가 복구됐음을 확인함',
+                          })
+                        }
+                      >
+                        복구 확인 후 해제
+                      </Button>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
       {data?.outages?.[0] && (
         <output className="trading-warning">
           최근 중단: {datedTime(data.outages[0].from)} ~{' '}
@@ -1069,6 +1342,15 @@ export function TradingDashboard() {
               추적 중 <b>{data.recommendationPerformance.open}건</b>
             </span>
             <span>
+              승률 95% 범위{' '}
+              <b>
+                {confidenceRange(
+                  data.recommendationPerformance.winRateLow95,
+                  data.recommendationPerformance.winRateHigh95,
+                )}
+              </b>
+            </span>
+            <span>
               최대 낙폭{' '}
               <b>{data.recommendationPerformance.maxDrawdownR.toFixed(2)}R</b>
             </span>
@@ -1081,14 +1363,62 @@ export function TradingDashboard() {
             <p>{data.recommendationPerformance.claim}</p>
           </div>
         )}
+        {data?.recommendationPerformance && (
+          <div className="trading-monthly-stability">
+            <div>
+              <h3>월수익 판단 준비</h3>
+              <p>
+                자동 승격과 월 안정성은 다른 판정입니다. 최소 6개 완료
+                월·400건·2개 국면 전에는 월수익 범위를 표시하지 않습니다.
+              </p>
+            </div>
+            {validationScopes.length ? (
+              <div className="trading-monthly-stability-list">
+                {validationScopes.map((evidence) => {
+                  const stability = evidence.monthlyStability;
+                  const strategyName =
+                    data.strategies?.find(
+                      (strategy) => strategy.id === evidence.strategyId,
+                    )?.name ?? evidence.strategyId;
+                  return (
+                    <article key={evidence.evidenceKey}>
+                      <div>
+                        <b>
+                          {strategyName} · {evidence.market}
+                        </b>
+                        <span>
+                          {monthlyStabilityLabel(stability.status)} · 완료{' '}
+                          {stability.completedMonths}개월 ·{' '}
+                          {stability.closedTrades}건 · {stability.regimes}개
+                          국면
+                        </span>
+                      </div>
+                      {stability.ready && (
+                        <strong>
+                          월 평균 95% {stability.meanMonthlyRLow95?.toFixed(2)}~
+                          {stability.meanMonthlyRHigh95?.toFixed(2)}R
+                        </strong>
+                      )}
+                      <p>{stability.claim}</p>
+                    </article>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="trading-muted">
+                전략·시장별 완결 표본이 아직 없어 월수익을 추정하지 않습니다.
+              </p>
+            )}
+          </div>
+        )}
         {data?.autoPaperPerformance && (
           <div className="trading-auto-paper-summary">
             <div>
               <h3>승격 후 자동 모의매매</h3>
               <p>
                 검증 기준을 모두 통과한 전략만 다음 완성 분봉에서 다시 확인한 뒤
-                별도 원장에 가상 체결합니다. 증권사 주문과 기존 계좌 잔액은
-                바뀌지 않습니다.
+                별도 원장에 가상 체결합니다. KIS 모의계좌까지 승인된 경우에만
+                같은 거래 ID로 모의주문을 연결하며 실계좌는 바뀌지 않습니다.
               </p>
             </div>
             <div className="trading-recommendation-performance">
@@ -1156,11 +1486,45 @@ export function TradingDashboard() {
                   <b>{money(recommendation.price, recommendation.currency)}</b>
                 </span>
                 <span>
+                  계획 진입{' '}
+                  <b>
+                    {recommendation.plan
+                      ? money(
+                          recommendation.plan.entryPrice,
+                          recommendation.currency,
+                        )
+                      : '계산 대기'}
+                  </b>
+                </span>
+                <span>
+                  진입 기준{' '}
+                  <b>
+                    {recommendation.plan?.triggerPrice
+                      ? money(
+                          recommendation.plan.triggerPrice,
+                          recommendation.currency,
+                        )
+                      : '별도 기준 없음'}
+                  </b>
+                </span>
+                <span>
                   손절{' '}
                   <b>
                     {recommendation.plan
                       ? money(
                           recommendation.plan.stopPrice,
+                          recommendation.currency,
+                        )
+                      : '계산 대기'}
+                  </b>
+                </span>
+                <span>
+                  무효화{' '}
+                  <b>
+                    {recommendation.plan
+                      ? money(
+                          recommendation.plan.invalidationPrice ??
+                            recommendation.plan.stopPrice,
                           recommendation.currency,
                         )
                       : '계산 대기'}
@@ -1181,6 +1545,11 @@ export function TradingDashboard() {
                   최대 <b>{recommendation.plan?.maxQuantity ?? 0}주</b>
                 </span>
               </div>
+              <p className="trading-muted">
+                승인하더라도 즉시 진입하지 않습니다. 다음 새 시세에서 전략·시장·
+                공시 조건과 무효화 가격을 다시 통과해야 shadow 진입으로
+                기록됩니다.
+              </p>
               <p className="trading-muted">
                 {recommendation.status === 'pending'
                   ? `추천 유효 ${datedTime(recommendation.expiresAt)}까지`
@@ -1264,9 +1633,10 @@ export function TradingDashboard() {
           )}
         </div>
         <p className="trading-results-note">
-          직접 확인 추천과 자동 모의매매는 모두 분리된 shadow 원장에만
-          기록됩니다. 사용자의 승인·보류·거절도 기존 모의계좌 주문이나 실제
-          주문을 만들지 않습니다.
+          직접 확인 추천은 분리된 shadow 원장에만 기록되며 사용자의
+          승인·보류·거절은 주문을 만들지 않습니다. 자동 모의매매도 먼저 같은
+          원장에 기록하고, 모든 승격·계좌 대사 조건을 통과한 경우에만 KIS
+          모의주문으로 이어집니다.
         </p>
       </section>
       <section className="trading-panel trading-market-panel">
@@ -1483,9 +1853,33 @@ export function TradingDashboard() {
                         ))}
                       </>
                     )}
+                    {!!instrument.eventRisk.trustedNewsItems?.length && (
+                      <>
+                        {instrument.eventRisk.trustedNewsItems.map((item) => (
+                          <p key={item.id}>
+                            {item.url ? (
+                              <a
+                                href={item.url}
+                                target="_blank"
+                                rel="noreferrer"
+                              >
+                                {item.title} ↗
+                              </a>
+                            ) : (
+                              item.title
+                            )}{' '}
+                            · {item.source} · {item.trustLabel} ·{' '}
+                            {newsMatchLabel(item.matchBasis)}
+                          </p>
+                        ))}
+                      </>
+                    )}
                     <p>
-                      공식 OpenDART만 차단 판단에 사용 · 일반 뉴스{' '}
-                      {instrument.eventRisk.unverifiedNewsCount}건은 참고 전용
+                      공식 OpenDART만 하드 차단 · 신뢰 언론 보도는 자동매매를
+                      멈추고 검토로 전환 · 미검증 뉴스{' '}
+                      {instrument.eventRisk.unverifiedNewsCount}건과
+                      시각·만료·중복 제외{' '}
+                      {instrument.eventRisk.ignoredNewsCount ?? 0}건은 참고 전용
                     </p>
                   </details>
                 )}
@@ -1495,8 +1889,9 @@ export function TradingDashboard() {
                       관련 실제 뉴스·공시 {instrument.relatedNews.length}건
                     </summary>
                     <p>
-                      공식 공시의 중대 위험만 차단에 사용합니다. 일반 뉴스와
-                      긍정 공시는 매수 가중치에 사용하지 않습니다.
+                      공식 공시의 중대 위험만 차단합니다. 최근 신뢰 언론 보도는
+                      사람 검토로 전환하지만 일반 뉴스와 긍정 공시는 매수
+                      가중치에 사용하지 않습니다.
                     </p>
                     {instrument.relatedNews.map((news) => (
                       <p key={news.id}>
@@ -1768,9 +2163,10 @@ export function TradingDashboard() {
             </div>
             <div className="trading-live-news">
               <p className="trading-source-note">
-                일반 뉴스는 참고용이며 매수 점수를 올리지 않습니다. 공식
-                OpenDART의 중대 공시만 차단에 사용하고, 실적 예상치·긍정
-                기사·LLM 해석은 아직 주문 근거로 사용하지 않습니다.
+                공식 OpenDART의 중대 공시만 진입 차단에 사용합니다. 최근 신뢰
+                언론의 관련 보도는 자동매매를 멈추고 직접 검토로 전환하지만, 그
+                밖의 뉴스·실적 예상치·긍정 기사·LLM 해석은 매수 점수나 주문
+                근거로 사용하지 않습니다.
               </p>
               {data?.collector.items.slice(0, 4).map((item) => (
                 <article key={item.id}>

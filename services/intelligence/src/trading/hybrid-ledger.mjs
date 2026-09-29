@@ -1,4 +1,4 @@
-export const HYBRID_LEDGER_VERSION = 2;
+export const HYBRID_LEDGER_VERSION = 3;
 
 const freshLedger = (state) => ({
   id: `${state.id ?? 'market'}:hybrid-shadow`,
@@ -8,6 +8,7 @@ const freshLedger = (state) => ({
   autoPaperTrades: [],
   actions: [],
   audit: [],
+  validationCohorts: {},
 });
 
 /**
@@ -29,6 +30,7 @@ export function ensureHybridLedger(state) {
   state.hybridExperiment.autoPaperTrades ??= [];
   state.hybridExperiment.actions ??= [];
   state.hybridExperiment.audit ??= [];
+  state.hybridExperiment.validationCohorts ??= {};
   delete state.recommendations;
   delete state.recommendationActions;
   return state.hybridExperiment;
@@ -44,6 +46,7 @@ export function readHybridLedger(state) {
       autoPaperTrades: state.hybridExperiment.autoPaperTrades ?? [],
       actions: state.hybridExperiment.actions ?? [],
       audit: state.hybridExperiment.audit ?? [],
+      validationCohorts: state.hybridExperiment.validationCohorts ?? {},
     };
   return {
     ...freshLedger(state),

@@ -1,13 +1,43 @@
 import { ensureHybridLedger } from './hybrid-ledger.mjs';
 import {
+  FORWARD_VALIDATION_POLICY,
+  calendarWindow,
   forwardAssignment,
+  nextCalendarWindow,
   strategyConfigurationKey,
+  tradingTimeZone,
+  validationCohortKey,
 } from './validation-policy.mjs';
 
 const ACTIVE = new Set(['pending', 'held', 'approved_pending_revalidation']);
 const VERDICTS = new Set(['approve', 'reject', 'hold']);
 const routeConfigurationKey = (state, route) =>
   route.configurationKey ?? strategyConfigurationKey(state.config);
+
+function ensureValidationCohort(state, ledger, instrument, now) {
+  const configurationKey = strategyConfigurationKey(state.config);
+  const key = validationCohortKey(configurationKey, instrument.market);
+  if (!key) return null;
+  ledger.validationCohorts ??= {};
+  if (!ledger.validationCohorts[key]) {
+    const marketTimeZone = tradingTimeZone(instrument.market);
+    const observedWindow = /^\d{4}-\d{2}-\d{2}$/.test(
+      instrument.sessionDate ?? '',
+    )
+      ? instrument.sessionDate.slice(0, 7)
+      : calendarWindow(now, marketTimeZone);
+    ledger.validationCohorts[key] = {
+      key,
+      policyVersion: FORWARD_VALIDATION_POLICY,
+      configurationKey,
+      market: instrument.market,
+      marketTimeZone,
+      startedAt: new Date(now).toISOString(),
+      eligibleFromWindow: nextCalendarWindow(observedWindow),
+    };
+  }
+  return ledger.validationCohorts[key];
+}
 
 const recommendationId = (state, instrument, route) =>
   [
@@ -31,6 +61,8 @@ const signalKey = (state, instrument, route) =>
 
 export function syncRecommendations(state, instruments, now = Date.now()) {
   const ledger = ensureHybridLedger(state);
+  for (const instrument of instruments)
+    ensureValidationCohort(state, ledger, instrument, now);
   const current = new Map(instruments.map((item) => [item.symbol, item]));
 
   for (const recommendation of ledger.recommendations) {
@@ -103,6 +135,9 @@ export function syncRecommendations(state, instruments, now = Date.now()) {
         now,
         route.policyVersion,
         routeConfigurationKey(state, route),
+        instrument.market,
+        instrument.sessionDate,
+        ensureValidationCohort(state, ledger, instrument, now),
       ),
       setup: instrument.assessment.setup ?? '진입 조건 충족',
       status: 'pending',

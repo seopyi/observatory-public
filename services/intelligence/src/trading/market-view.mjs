@@ -6,6 +6,7 @@ import {
   summarizeRecommendationOutcomes,
 } from './recommendation-outcomes.mjs';
 import { strategyConfigurationKey } from './validation-policy.mjs';
+import { planOneSharePaperRehearsal } from './kis-paper-rehearsal-plan.mjs';
 
 const COMPARISON_PRESENTATION = Object.freeze({
   'observation-baseline': {
@@ -17,6 +18,43 @@ const COMPARISON_PRESENTATION = Object.freeze({
     horizon: 'swing',
   },
 });
+
+function oneShareRehearsalStatus(book) {
+  const observation = book.observations?.['paper-krw'];
+  try {
+    const plan = planOneSharePaperRehearsal({
+      positions: observation?.positions ?? [],
+      openOrders: observation?.openOrders ?? [],
+      reconciliation: book.reconciliation?.['paper-krw'] ?? null,
+      orders: book.orders ?? [],
+    });
+    if (plan.mode === 'recover_exit')
+      return {
+        mode: plan.mode,
+        title: '다음 정규장: 기존 1주 청산',
+        detail:
+          '새 매수 없이 식별된 삼성전자 1주만 09:05~15:20 안전 시간대에 청산합니다.',
+      };
+    if (plan.mode === 'completed')
+      return {
+        mode: plan.mode,
+        title: '국내 1주 왕복 검증 완료',
+        detail: '같은 리허설을 다시 실행해도 새 매수를 만들지 않습니다.',
+      };
+    return {
+      mode: plan.mode,
+      title: '국내 1주 리허설 시작 대기',
+      detail:
+        '빈 계좌와 대사 일치를 확인한 뒤 명시적으로 승인한 경우에만 시작할 수 있습니다.',
+    };
+  } catch (error) {
+    return {
+      mode: 'blocked',
+      title: '리허설 계좌 상태 확인 필요',
+      detail: String(error?.message ?? error).slice(0, 200),
+    };
+  }
+}
 
 function publicRisk(risk) {
   if (!risk) return undefined;
@@ -262,6 +300,8 @@ export function buildMarketTradingView(
       };
     },
   );
+  const brokerBook =
+    state.brokerPaper ?? createBrokerPaperBook({ now: Date.now() });
   return {
     id: state.id,
     version: state.version,
@@ -281,9 +321,13 @@ export function buildMarketTradingView(
     config: state.config,
     marketData: state.marketData,
     eventCoverage: state.eventCoverage ?? null,
-    brokerPaperSafety: brokerPaperStatus(
-      state.brokerPaper ?? createBrokerPaperBook({ now: Date.now() }),
-    ),
+    brokerPaperSafety: {
+      ...brokerPaperStatus(
+        brokerBook,
+        Date.parse(checkedAt ?? '') || Date.now(),
+      ),
+      oneShareRehearsal: oneShareRehearsalStatus(brokerBook),
+    },
     universe: state.universe,
     instruments: state.instruments?.map(publicInstrument),
     benchmarks: state.benchmarks?.map(publicBenchmark),

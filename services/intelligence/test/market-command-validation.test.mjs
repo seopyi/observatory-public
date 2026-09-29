@@ -1,13 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  brokerPaperCommandSignature,
   marketTradingCommandSignature,
+  validateBrokerPaperCommand,
   validateMarketTradingCommand,
 } from '../src/trading/market-store.mjs';
 
 const requestId = '123e4567-e89b-42d3-a456-426614174000';
 
-test('market command API accepts the exact review shape', () => {
+void test('market command API accepts the exact review shape', () => {
   const command = {
     action: 'review',
     requestId,
@@ -19,7 +21,7 @@ test('market command API accepts the exact review shape', () => {
   assert.equal(marketTradingCommandSignature(command).length, 64);
 });
 
-test('review command fails closed for malformed verdicts, IDs and extra fields', () => {
+void test('review command fails closed for malformed verdicts, IDs and extra fields', () => {
   for (const command of [
     {
       action: 'review',
@@ -53,7 +55,7 @@ test('review command fails closed for malformed verdicts, IDs and extra fields',
     );
 });
 
-test('commands cannot smuggle ignored configuration into another action', () => {
+void test('commands cannot smuggle ignored configuration into another action', () => {
   assert.throws(
     () =>
       validateMarketTradingCommand({
@@ -72,7 +74,7 @@ test('commands cannot smuggle ignored configuration into another action', () => 
   );
 });
 
-test('idempotency signature is key-order stable and detects changed intent', () => {
+void test('idempotency signature is key-order stable and detects changed intent', () => {
   const a = {
     action: 'configure',
     requestId,
@@ -95,4 +97,76 @@ test('idempotency signature is key-order stable and detects changed intent', () 
       config: { dailyLossPct: 3, feeBps: 5 },
     }),
   );
+});
+
+void test('broker baseline approval is explicit, narrow and idempotently signed', () => {
+  const command = {
+    action: 'broker_baseline',
+    requestId,
+    accountId: 'paper-krw',
+    actor: 'local-owner',
+    reason: '전용 모의계좌가 비어 있고 외부 미체결이 없음을 확인함',
+  };
+  assert.equal(validateBrokerPaperCommand(command), true);
+  assert.equal(brokerPaperCommandSignature(command).length, 64);
+  assert.notEqual(
+    brokerPaperCommandSignature(command),
+    brokerPaperCommandSignature({ ...command, accountId: 'paper-usd' }),
+  );
+});
+
+void test('broker safety commands reject extra fields and ambiguous releases', () => {
+  assert.equal(
+    validateBrokerPaperCommand({
+      action: 'broker_release_kill_switch',
+      requestId,
+      scope: 'account',
+      targetId: 'paper-krw',
+      actor: 'local-owner',
+      reason: '연결과 대사가 다시 일치함',
+    }),
+    true,
+  );
+  assert.equal(
+    validateBrokerPaperCommand({
+      action: 'broker_resolve_unknown_cancel',
+      requestId,
+      clientOrderId: 'paper-order-1',
+      actor: 'local-owner',
+      reason: '최신 조회에서 취소 완료를 확인함',
+    }),
+    true,
+  );
+  for (const command of [
+    {
+      action: 'broker_baseline',
+      requestId,
+      accountId: 'live-account',
+      actor: 'owner',
+      reason: 'invalid account',
+    },
+    {
+      action: 'broker_baseline',
+      requestId,
+      accountId: 'paper-krw',
+      actor: 'owner',
+      reason: 'extra field',
+      submissionEnabled: true,
+    },
+    {
+      action: 'broker_release_kill_switch',
+      requestId,
+      scope: 'account',
+      actor: 'owner',
+      reason: 'missing target',
+    },
+    {
+      action: 'broker_resolve_unknown_cancel',
+      requestId,
+      clientOrderId: '',
+      actor: 'owner',
+      reason: 'missing order',
+    },
+  ])
+    assert.throws(() => validateBrokerPaperCommand(command), /안전 명령 형식/);
 });

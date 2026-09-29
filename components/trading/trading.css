@@ -5,6 +5,13 @@
   color: var(--foreground);
   font-size: 16px;
 }
+.trading-header-links {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
 .trading-charts-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -378,6 +385,122 @@
   font-size: 14px;
   color: #f1cf8a;
   background: #3b3120;
+}
+.broker-paper-panel {
+  display: grid;
+  gap: 14px;
+  margin: 14px 0;
+  padding: 16px 18px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+}
+.broker-paper-panel > div:first-child {
+  display: grid;
+  gap: 4px;
+}
+.broker-paper-panel p {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.broker-paper-next-step {
+  display: grid;
+  gap: 4px;
+  padding: 12px 14px;
+  border: 1px solid #8a6a2b;
+  border-radius: 8px;
+  background: #332a1a;
+}
+.broker-paper-next-step strong {
+  color: #f1cf8a;
+  font-size: 14px;
+}
+.broker-paper-next-step span {
+  color: var(--muted-foreground);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.broker-paper-performance {
+  display: grid;
+  gap: 10px;
+  padding: 13px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--card) 92%, #19382f);
+}
+.broker-paper-performance > div:first-child {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+.broker-paper-performance span {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.broker-paper-performance-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px;
+}
+.broker-paper-performance-grid article {
+  display: grid;
+  gap: 5px;
+  padding: 10px 12px;
+  border-radius: 7px;
+  background: var(--muted);
+}
+.broker-paper-accounts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 10px;
+}
+.broker-paper-accounts article {
+  display: grid;
+  gap: 10px;
+  padding: 13px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.broker-paper-accounts article > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+.broker-paper-accounts span {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.broker-paper-accounts button {
+  width: 100%;
+}
+.broker-paper-switches {
+  display: grid;
+  gap: 8px;
+  padding-top: 4px;
+}
+.broker-paper-switches article {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  color: #ffaaa5;
+  background: #422329;
+}
+.broker-paper-switches span {
+  flex: 1 1 220px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.broker-paper-switches button {
+  flex: 0 0 auto;
 }
 .trading-results-toggle {
   margin: 10px 22px 0;
@@ -891,6 +1014,53 @@
 .trading-recommendation-performance p {
   flex-basis: 100%;
   margin: 0;
+}
+.trading-monthly-stability {
+  display: grid;
+  gap: 14px;
+  padding: 18px 22px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, #e4bd70 5%, transparent);
+}
+.trading-monthly-stability h3,
+.trading-monthly-stability p {
+  margin: 0;
+}
+.trading-monthly-stability > div:first-child > p {
+  margin-top: 5px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.trading-monthly-stability-list {
+  display: grid;
+  gap: 8px;
+}
+.trading-monthly-stability-list article {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 5px 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--background);
+}
+.trading-monthly-stability-list article > div {
+  display: grid;
+  gap: 3px;
+}
+.trading-monthly-stability-list span,
+.trading-monthly-stability-list p {
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+.trading-monthly-stability-list strong {
+  align-self: start;
+  font-size: 12px;
+}
+.trading-monthly-stability-list article > p {
+  grid-column: 1 / -1;
+  line-height: 1.5;
 }
 .trading-recommendation {
   min-width: 0;

@@ -629,6 +629,21 @@ function eventRelevance(event: CollectorEvent) {
   const haystack =
     `${text(event.name, text(event.title))} ${text(event.category)} ${text(event.place)}`.toLowerCase();
   const highValue = [
+    '자본시장',
+    '금융',
+    '주식',
+    '증권',
+    '자산운용',
+    '거시경제',
+    '기업가치',
+    '밸류업',
+    '재테크',
+    'etf',
+    '채권',
+    '세미나',
+    '심포지엄',
+    '컨퍼런스',
+    '포럼',
     '인공지능',
     '양자',
     '로봇',
@@ -648,7 +663,8 @@ function eventRelevance(event: CollectorEvent) {
   const subjectScore =
     highValue.filter((keyword) => haystack.includes(keyword)).length * 12 -
     lowValue.filter((keyword) => haystack.includes(keyword)).length * 20 +
-    (/\bai\b/i.test(haystack) ? 12 : 0);
+    (/\bai\b/i.test(haystack) ? 12 : 0) +
+    (text(event.sourceId) === 'kcmi-seminars' ? 36 : 0);
   const start = validDate(event.startDate);
   if (!start) return subjectScore;
   const end = validDate(event.endDate);
@@ -676,7 +692,7 @@ function eventTheme(name: string, category: string) {
   if (/로봇|제조|반도체|배터리|자동화|전자/i.test(value)) {
     return { id: 'manufacturing-ai', name: '제조와 로봇' };
   }
-  if (/투자|경제|금융|정책|무역/i.test(value)) {
+  if (/자본시장|주식|증권|투자|경제|금융|정책|무역|자산운용|기업가치|밸류업|재테크|ETF|채권/i.test(value)) {
     return { id: 'global-capital', name: '정책과 자본' };
   }
   return { id: 'one-person-leverage', name: '1인의 생산성' };
@@ -701,6 +717,11 @@ function normalizeEvents(events: CollectorEvent[]): FieldEvent[] {
     .slice(0, 40)
     .map((event, index) => {
       const name = text(event.name, text(event.title, '행사명 확인 필요'));
+      const financeSeminar =
+        text(event.sourceId) === 'kcmi-seminars' ||
+        /자본시장|주식|증권|투자|금융|자산운용|거시경제|기업가치|밸류업|재테크|ETF|채권/i.test(
+          `${name} ${text(event.category)}`,
+        );
       const place = text(event.place, '공식 페이지에서 장소 확인');
       const registration = text(event.registration, '공식 등록 페이지 확인');
       const start = validDate(event.startDate);
@@ -718,6 +739,7 @@ function normalizeEvents(events: CollectorEvent[]): FieldEvent[] {
       return {
         id: text(event.id, `event-${index}`),
         name,
+        source: text(event.sourceName, text(event.sourceId, '공식 행사 목록')),
         category: text(event.category, '산업·전시'),
         dateLabel,
         place,
@@ -733,13 +755,20 @@ function normalizeEvents(events: CollectorEvent[]): FieldEvent[] {
         urgency: eventUrgency(event.startDate, registration),
         themeId: theme.id,
         themeName: theme.name,
-        purpose:
-          '온라인에서 본 산업 변화가 실제 제품·구매자·현장 문제로 이어지는지 확인',
-        questions: [
-          '올해 현장에서 가장 많이 달라진 제품과 고객 요구는 무엇인가?',
-          '데모가 실제 구매나 계약으로 이어질 때 가장 큰 장애물은 무엇인가?',
-          '누가 어떤 이유로 실제 비용을 지불하는가?',
-        ],
+        purpose: financeSeminar
+          ? '모의매매 화면의 신호와 분리해 시장 제도·거시 환경·투자 논리를 직접 듣고, 내 판단 규칙에 빠진 변수를 찾기'
+          : '온라인에서 본 산업 변화가 실제 제품·구매자·현장 문제로 이어지는지 확인',
+        questions: financeSeminar
+          ? [
+              '발표자가 전망의 근거로 삼는 공식 데이터와 핵심 가정은 무엇인가?',
+              '반대 시나리오가 현실이 되는 조건은 무엇인가?',
+              '내 모의매매 기록에서 별도로 검증할 수 있는 관측값은 무엇인가?',
+            ]
+          : [
+              '올해 현장에서 가장 많이 달라진 제품과 고객 요구는 무엇인가?',
+              '데모가 실제 구매나 계약으로 이어질 때 가장 큰 장애물은 무엇인가?',
+              '누가 어떤 이유로 실제 비용을 지불하는가?',
+            ],
         uncertainty:
           '목록 페이지에서 자동 수집한 정보입니다. 방문·결제 전 공식 상세 페이지에서 최종 확인하세요.',
         officialUrl,

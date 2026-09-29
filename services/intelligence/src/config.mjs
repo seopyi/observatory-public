@@ -10,6 +10,20 @@ const boolean = (value, fallback = false) => {
 };
 
 export function loadConfig(env = process.env) {
+  const kisPaperRequired = [
+    env.KIS_PAPER_APP_KEY,
+    env.KIS_PAPER_APP_SECRET,
+    env.KIS_PAPER_ACCOUNT,
+  ].map((value) => String(value ?? '').trim());
+  const kisPaperProductCode = String(
+    env.KIS_PAPER_ACCOUNT_PRODUCT_CODE ?? '01',
+  ).trim();
+  const kisPaperConfigured = kisPaperRequired.filter(Boolean).length;
+  const kisPaperConfigurationValid =
+    kisPaperConfigured === 0 ||
+    (kisPaperConfigured === kisPaperRequired.length &&
+      /^\d{8}$/.test(kisPaperRequired[2]) &&
+      /^\d{2}$/.test(kisPaperProductCode));
   return Object.freeze({
     databaseUrl:
       env.DATABASE_URL ??
@@ -41,6 +55,23 @@ export function loadConfig(env = process.env) {
       'PersonalWorldObservatory/0.1 (+local-metadata-collector)',
     allowedOrigin: env.INTELLIGENCE_ALLOWED_ORIGIN ?? 'http://localhost:3000',
     runOnce: boolean(env.INTELLIGENCE_RUN_ONCE),
+    kisPaper: Object.freeze({
+      provider: 'Korea Investment & Securities',
+      adapterId: 'kis-paper-v1',
+      environment: 'paper',
+      appKey: kisPaperRequired[0],
+      appSecret: kisPaperRequired[1],
+      account: kisPaperRequired[2],
+      accountProductCode: kisPaperProductCode,
+      credentialsConfigured:
+        kisPaperConfigurationValid &&
+        kisPaperConfigured === kisPaperRequired.length,
+      configurationValid: kisPaperConfigurationValid,
+      submissionEnabled:
+        kisPaperConfigurationValid &&
+        kisPaperConfigured === kisPaperRequired.length &&
+        boolean(env.KIS_PAPER_SUBMISSION_ENABLED),
+    }),
   });
 }
 
@@ -53,5 +84,13 @@ export function publicConfig(config) {
     fetchTimeoutMs: config.fetchTimeoutMs,
     fetchRetries: config.fetchRetries,
     workerConcurrency: config.workerConcurrency,
+    brokerPaper: {
+      provider: config.kisPaper.provider,
+      environment: 'paper',
+      credentialsConfigured: config.kisPaper.credentialsConfigured,
+      configurationValid: config.kisPaper.configurationValid,
+      submissionEnabled: config.kisPaper.submissionEnabled,
+      liveExecution: false,
+    },
   };
 }

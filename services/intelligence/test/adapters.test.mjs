@@ -12,6 +12,7 @@ import {
   parseNbsSchedule,
 } from '../src/adapters/economic-calendar.mjs';
 import { parseFredSeries } from '../src/adapters/fred-series.mjs';
+import { parseKcmiSeminars } from '../src/adapters/kcmi-seminars.mjs';
 import { parseRss } from '../src/adapters/rss.mjs';
 import { parseSetecEvents } from '../src/adapters/setec-events.mjs';
 import { parseTreasuryYields } from '../src/adapters/treasury-yields.mjs';
@@ -123,6 +124,32 @@ test('SETEC parser extracts id, date, venue, and official detail URL', () => {
   assert.equal(result.events[0].externalId, '2253');
   assert.equal(result.events[0].venue, 'SETEC · 제1전시실');
   assert.match(result.events[0].url, /sIdx=2253$/);
+});
+
+test('KCMI parser extracts official seminar date, host, venue, and detail URL', () => {
+  const result = parseKcmiSeminars(
+    JSON.stringify([
+      {
+        event_no: 318,
+        sdate: '2026. 10. 21',
+        syear: '2026',
+        event_title: '자본시장 전망과 투자자 보호',
+        event_type_name: '세미나',
+        place: '여의도 금투센터 3층 불스홀',
+        host: '자본시장연구원, 한국거래소',
+      },
+    ]),
+    {
+      sourceId: 'kcmi-seminars',
+      url: 'https://www.kcmi.re.kr/seminar/json_seminar_list?syear=2026',
+    },
+  );
+  assert.equal(result.events.length, 1);
+  assert.equal(result.events[0].externalId, '318');
+  assert.equal(result.events[0].startsAt, '2026-10-20T15:00:00.000Z');
+  assert.equal(result.events[0].venue, '여의도 금투센터 3층 불스홀');
+  assert.equal(result.events[0].metadata.host, '자본시장연구원, 한국거래소');
+  assert.match(result.events[0].url, /eno=318/);
 });
 
 test('FRED parser retains dated numeric observations and metadata', () => {

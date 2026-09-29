@@ -36,6 +36,13 @@ services:
       DART_API_KEY: ${DART_API_KEY:-}
       KRX_AUTH_KEY: ${KRX_AUTH_KEY:-}
       KRX_ENDPOINT: ${KRX_ENDPOINT:-}
+      # KIS Open API paper account only. Submission stays off unless the final
+      # flag is explicitly true after account reconciliation testing.
+      KIS_PAPER_APP_KEY: ${KIS_PAPER_APP_KEY:-}
+      KIS_PAPER_APP_SECRET: ${KIS_PAPER_APP_SECRET:-}
+      KIS_PAPER_ACCOUNT: ${KIS_PAPER_ACCOUNT:-}
+      KIS_PAPER_ACCOUNT_PRODUCT_CODE: ${KIS_PAPER_ACCOUNT_PRODUCT_CODE:-01}
+      KIS_PAPER_SUBMISSION_ENABLED: ${KIS_PAPER_SUBMISSION_ENABLED:-false}
     depends_on:
       postgres:
         condition: service_healthy

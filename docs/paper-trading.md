@@ -151,7 +151,7 @@ npm test
 PostgreSQL 테스트는 별도 임시 스키마에서 실행합니다. 프로젝트 루트에서:
 
 ```sh
-docker compose run --rm --no-deps -e PAPER_POSTGRES_TEST=1 -v ./services/intelligence/test:/app/test:ro intelligence-api node --test --test-reporter=spec
+docker compose run --rm --no-deps -e PAPER_POSTGRES_TEST=1 -v ./services/intelligence/test:/app/test:ro intelligence-api npm run test:postgres
 ```
 
 판단 이후 시세만 체결에 사용하는지, 장 마감·낡은 시세·미래 시각·통화 불일치·수집 실패를 차단하는지, 비용과 잔고가 맞는지 검사합니다. DB 통합 테스트는 기존 가상 계좌 보존, 동시 명령과 데이터 처리, 저장 실패 롤백, 재연결 후 근거·원장 보존을 확인합니다. 테스트 입력은 임시 스키마에만 사용하며 실제 시세 계좌에 주입하지 않습니다.

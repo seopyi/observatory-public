@@ -7,7 +7,7 @@ const at = Date.parse('2026-09-26T01:00:00Z');
 const route = (patch = {}) => ({
   route: 'AUTO_PAPER',
   score: 88,
-  policyVersion: 'hybrid-shadow-v1',
+  policyVersion: 'hybrid-shadow-v3',
   configurationKey: 'config-a',
   strategyId: 'breakout',
   evaluatedAt: new Date(at).toISOString(),

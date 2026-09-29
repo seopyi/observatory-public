@@ -1671,6 +1671,9 @@ function EventCard({
             <span className="font-mono text-[10px] text-slate-600">
               {event.category}
             </span>
+            <span className="font-mono text-[10px] text-slate-600">
+              {event.source}
+            </span>
           </div>
           <CardTitle className="text-lg tracking-[-0.025em] text-slate-50">
             {event.name}
@@ -1881,6 +1884,7 @@ function EventCard({
 export function FieldView(props: FieldViewProps) {
   const [query, setQuery] = useState('');
   const [region, setRegion] = useState('전체');
+  const [focus, setFocus] = useState<'all' | 'finance' | 'industry'>('all');
   const regions = useMemo(
     () => ['전체', ...new Set(props.data.events.map((event) => event.region))],
     [props.data.events],
@@ -1889,19 +1893,34 @@ export function FieldView(props: FieldViewProps) {
     const needle = query.trim().toLocaleLowerCase('ko-KR');
     return props.data.events.filter((event) => {
       if (region !== '전체' && event.region !== region) return false;
+      const finance =
+        event.themeId === 'global-capital' ||
+        /자본시장|주식|증권|투자|금융|자산운용|거시경제|기업가치|밸류업|재테크|ETF|채권/i.test(
+          `${event.name} ${event.category}`,
+        );
+      if (focus === 'finance' && !finance) return false;
+      if (focus === 'industry' && finance) return false;
       if (!needle) return true;
       return `${event.name} ${event.category} ${event.place} ${event.themeName}`
         .toLocaleLowerCase('ko-KR')
         .includes(needle);
     });
-  }, [props.data.events, query, region]);
+  }, [props.data.events, focus, query, region]);
+
+  const financeCount = props.data.events.filter(
+    (event) =>
+      event.themeId === 'global-capital' ||
+      /자본시장|주식|증권|투자|금융|자산운용|거시경제|기업가치|밸류업|재테크|ETF|채권/i.test(
+        `${event.name} ${event.category}`,
+      ),
+  ).length;
 
   return (
     <div className="space-y-7">
       <SectionIntro
         kicker="04 / FIELD RADAR"
-        title="인터넷의 가설을 현실에서 확인합니다"
-        description="박람회를 구경 목록이 아니라, 제품·구매자·돈의 흐름을 직접 관찰하는 미션으로 관리합니다."
+        title="세미나와 현장에서 판단 재료를 직접 확인합니다"
+        description="금융·자본시장 세미나와 산업 박람회를 모아, 온라인에서 세운 가설을 현실에서 검증하는 미션으로 관리합니다."
         action={
           <Badge
             variant="outline"
@@ -1912,34 +1931,62 @@ export function FieldView(props: FieldViewProps) {
         }
       />
 
-      <div className="grid gap-2 rounded-xl border border-white/8 bg-[#0b1118]/90 p-3 sm:grid-cols-[minmax(0,1fr)_11rem]">
-        <label htmlFor="field-event-search" className="relative block">
-          <span className="sr-only">행사 검색</span>
-          <Search className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-slate-600" />
-          <Input
-            id="field-event-search"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="행사명, 분야, 장소 검색"
-            className="h-11 border-white/8 bg-white/[0.02] pl-9 text-sm sm:h-9"
-          />
-        </label>
-        <Select
-          value={region}
-          onValueChange={(value) => setRegion(value ?? '전체')}
-        >
-          <SelectTrigger className="h-11 w-full border-white/8 bg-white/[0.02] text-sm sm:h-9">
-            <Filter className="size-3.5 text-slate-500" />
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {regions.map((value) => (
-              <SelectItem key={value} value={value}>
-                {value}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+      <div className="space-y-3 rounded-xl border border-white/8 bg-[#0b1118]/90 p-3">
+        <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_11rem]">
+          <label htmlFor="field-event-search" className="relative block">
+            <span className="sr-only">행사 검색</span>
+            <Search className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-slate-600" />
+            <Input
+              id="field-event-search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="세미나, 행사명, 분야, 장소 검색"
+              className="h-11 border-white/8 bg-white/[0.02] pl-9 text-sm sm:h-9"
+            />
+          </label>
+          <Select
+            value={region}
+            onValueChange={(value) => setRegion(value ?? '전체')}
+          >
+            <SelectTrigger className="h-11 w-full border-white/8 bg-white/[0.02] text-sm sm:h-9">
+              <Filter className="size-3.5 text-slate-500" />
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {regions.map((value) => (
+                <SelectItem key={value} value={value}>
+                  {value}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="flex flex-wrap gap-2" aria-label="행사 분야 선택">
+          {(
+            [
+              ['all', `전체 ${props.data.events.length}`],
+              ['finance', `투자·금융 ${financeCount}`],
+              [
+                'industry',
+                `산업·기술 ${props.data.events.length - financeCount}`,
+              ],
+            ] as const
+          ).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={focus === value}
+              onClick={() => setFocus(value)}
+              className={cn(
+                'rounded-full border border-white/8 px-3 py-1.5 text-xs text-slate-500 transition-colors hover:border-white/15 hover:text-slate-300',
+                focus === value &&
+                  'border-amber-300/25 bg-amber-300/[0.08] text-amber-200',
+              )}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
       </div>
 
       {events.length ? (

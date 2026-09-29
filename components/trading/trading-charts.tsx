@@ -60,13 +60,17 @@ export function TradingCharts({ data }: { data: TradingSnapshot | null }) {
   const orders =
     data?.orders.filter((o) => o.symbol === instrument?.symbol) ?? [];
   const position = data?.positions.find((p) => p.symbol === instrument?.symbol);
+  const snapshotAt = Date.parse(data?.updatedAt ?? '');
   const recommendation = data?.recommendations?.find(
     (item) =>
       item.symbol === instrument?.symbol &&
+      (!Number.isFinite(snapshotAt) ||
+        Date.parse(item.expiresAt) > snapshotAt) &&
       ['pending', 'held', 'approved_pending_revalidation'].includes(
         item.status,
       ),
   );
+  const minuteRange = range === '1m' || range === '5m';
   return (
     <section className="trading-panel trading-market-panel">
       <div className="trading-panel-heading">
@@ -171,16 +175,57 @@ export function TradingCharts({ data }: { data: TradingSnapshot | null }) {
                   labelFormatter={(v) =>
                     new Date(Number(v)).toLocaleString('ko-KR')
                   }
-                  formatter={(v) => [
-                    Number(v).toLocaleString('ko-KR', {
+                  formatter={(v, name, item) => {
+                    const volume = Number(item.payload?.volume);
+                    const formatted = Number(v).toLocaleString('ko-KR', {
                       maximumFractionDigits: 2,
-                    }),
-                    '가격',
-                  ]}
+                    });
+                    return [
+                      minuteRange && name === '종가' && Number.isFinite(volume)
+                        ? `${formatted} · 거래량 ${volume.toLocaleString('ko-KR')}`
+                        : formatted,
+                      String(name),
+                    ];
+                  }}
                 />
+                {minuteRange && (
+                  <>
+                    <Line
+                      type="linear"
+                      dataKey="high"
+                      name="고가"
+                      stroke="#73d8b2"
+                      strokeWidth={1}
+                      strokeOpacity={0.55}
+                      dot={false}
+                      isAnimationActive={false}
+                    />
+                    <Line
+                      type="linear"
+                      dataKey="open"
+                      name="시가"
+                      stroke="var(--muted-foreground)"
+                      strokeWidth={1}
+                      strokeOpacity={0.35}
+                      dot={false}
+                      isAnimationActive={false}
+                    />
+                    <Line
+                      type="linear"
+                      dataKey="low"
+                      name="저가"
+                      stroke="#f58c8c"
+                      strokeWidth={1}
+                      strokeOpacity={0.55}
+                      dot={false}
+                      isAnimationActive={false}
+                    />
+                  </>
+                )}
                 <Line
                   type="linear"
                   dataKey="price"
+                  name={minuteRange ? '종가' : '가격'}
                   stroke="var(--primary)"
                   strokeWidth={2}
                   dot={points.length < 2}
@@ -216,11 +261,21 @@ export function TradingCharts({ data }: { data: TradingSnapshot | null }) {
                 {range !== 'daily' && recommendation?.plan && (
                   <>
                     <ReferenceLine
+                      y={recommendation.price}
+                      stroke="var(--muted-foreground)"
+                      strokeDasharray="2 4"
+                      label={{
+                        value: '판단 시세',
+                        fill: 'var(--muted-foreground)',
+                        fontSize: 11,
+                      }}
+                    />
+                    <ReferenceLine
                       y={recommendation.plan.entryPrice}
                       stroke="#e4bd70"
                       strokeDasharray="3 3"
                       label={{
-                        value: '추천 판단가',
+                        value: '계획 진입',
                         fill: '#e4bd70',
                         fontSize: 11,
                       }}
@@ -278,8 +333,16 @@ export function TradingCharts({ data }: { data: TradingSnapshot | null }) {
               ? new Date(instrument.at).toLocaleString('ko-KR')
               : '미수신'}{' '}
             · 출처 Yahoo Finance · 공개 참고 분봉은 지연·누락 가능 · 추천선은
-            shadow 판단 기준
+            유효한 shadow 추천에만 표시
           </p>
+          {recommendation?.plan && range !== 'daily' && (
+            <p className="trading-muted">
+              판단 시세는 추천을 만든 관측값, 계획 진입은 비용 가정을 반영한
+              가격입니다. 승인 뒤에도 다음 새 시세에서 전략·시장·공시 조건을
+              다시 확인하며, 무효화선 이하이거나 조건이 바뀌면 진입하지
+              않습니다.
+            </p>
+          )}
         </div>
         <div className="trading-chart-block">
           <div className="trading-chart-controls">

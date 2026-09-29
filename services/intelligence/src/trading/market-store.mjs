@@ -12,9 +12,24 @@ import { createMarketProvider } from './market-data.mjs';
 import { readUniverse, assetsForCollection } from './universe-store.mjs';
 import { universeSummary } from './universe.mjs';
 import { classifyByRules } from './disclosure-classify.mjs';
+import { marketItemMatchBasis } from './event-linking.mjs';
 import { assessEventRisk } from './event-risk.mjs';
+import {
+  configureBrokerPaper,
+  ensureBrokerPaperBook,
+  establishBrokerPaperBaseline,
+  releaseKillSwitch,
+  resolveUnknownBrokerCancellation,
+} from './broker-paper.mjs';
+import {
+  applyBrokerPaperAccountSnapshots,
+  collectBrokerPaperAccountSnapshots,
+} from './broker-paper-runtime.mjs';
 
-export async function initializeMarketTrading(pool) {
+export async function initializeMarketTrading(
+  pool,
+  { brokerPaperReadiness = null } = {},
+) {
   await withTransaction(pool, async (client) => {
     const result = await client.query(
       `INSERT INTO paper_trading_sessions (id, payload) VALUES ($1, $2::jsonb)
@@ -33,11 +48,84 @@ export async function initializeMarketTrading(pool) {
       )
     ).rows[0].payload;
     const upgraded = upgradeEvidenceState(current);
-    if (upgraded !== current)
+    let changed = upgraded !== current;
+    if (brokerPaperReadiness) {
+      const book = ensureBrokerPaperBook(upgraded);
+      const before = JSON.stringify(book.readiness);
+      configureBrokerPaper(book, brokerPaperReadiness);
+      changed ||= before !== JSON.stringify(book.readiness);
+    }
+    if (changed)
       await client.query(
         'UPDATE paper_trading_sessions SET payload=$1::jsonb, updated_at=NOW() WHERE id=$2',
         [JSON.stringify(upgraded), MARKET_SESSION],
       );
+  });
+}
+
+export async function updateBrokerPaperReadiness(
+  pool,
+  readiness,
+  now = Date.now(),
+) {
+  return withTransaction(pool, async (client) => {
+    const result = await client.query(
+      'SELECT payload FROM paper_trading_sessions WHERE id=$1 FOR UPDATE',
+      [MARKET_SESSION],
+    );
+    const state = result.rows[0]?.payload;
+    if (!state) return null;
+    const book = ensureBrokerPaperBook(state, now);
+    const before = JSON.stringify({
+      readiness: book.readiness,
+      killSwitches: book.killSwitches,
+      audit: book.audit,
+    });
+    configureBrokerPaper(book, readiness, now);
+    const after = JSON.stringify({
+      readiness: book.readiness,
+      killSwitches: book.killSwitches,
+      audit: book.audit,
+    });
+    if (before !== after)
+      await client.query(
+        'UPDATE paper_trading_sessions SET payload=$1::jsonb, updated_at=NOW() WHERE id=$2',
+        [JSON.stringify(state), MARKET_SESSION],
+      );
+    return book.readiness;
+  });
+}
+
+export async function refreshBrokerPaperState(pool, adapter, now = Date.now()) {
+  const initial = await pool.query(
+    'SELECT payload FROM paper_trading_sessions WHERE id=$1',
+    [MARKET_SESSION],
+  );
+  const initialState = initial.rows[0]?.payload;
+  if (!initialState) return [];
+  const initialBook = ensureBrokerPaperBook(initialState, now);
+  const snapshots = await collectBrokerPaperAccountSnapshots(adapter, {
+    baselines: initialBook.accountBaselines,
+    now,
+  });
+  return withTransaction(pool, async (client) => {
+    const result = await client.query(
+      'SELECT payload FROM paper_trading_sessions WHERE id=$1 FOR UPDATE',
+      [MARKET_SESSION],
+    );
+    const state = result.rows[0]?.payload;
+    if (!state) return [];
+    const book = ensureBrokerPaperBook(state, now);
+    const reconciliation = applyBrokerPaperAccountSnapshots(
+      book,
+      snapshots,
+      now,
+    );
+    await client.query(
+      'UPDATE paper_trading_sessions SET payload=$1::jsonb, updated_at=NOW() WHERE id=$2',
+      [JSON.stringify(state), MARKET_SESSION],
+    );
+    return reconciliation;
   });
 }
 
@@ -126,6 +214,44 @@ export function validateMarketTradingCommand(command) {
   return command;
 }
 
+export function validateBrokerPaperCommand(command) {
+  const baseline = command?.action === 'broker_baseline';
+  const release = command?.action === 'broker_release_kill_switch';
+  const resolveCancel = command?.action === 'broker_resolve_unknown_cancel';
+  const allowedKeys = baseline
+    ? ['action', 'requestId', 'accountId', 'actor', 'reason']
+    : release
+      ? ['action', 'requestId', 'scope', 'targetId', 'actor', 'reason']
+      : resolveCancel
+        ? ['action', 'requestId', 'clientOrderId', 'actor', 'reason']
+        : [];
+  const validText = (value, maximum) =>
+    typeof value === 'string' &&
+    value.trim().length > 0 &&
+    value.length <= maximum;
+  if (
+    !command ||
+    typeof command !== 'object' ||
+    Array.isArray(command) ||
+    (!baseline && !release && !resolveCancel) ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      command.requestId ?? '',
+    ) ||
+    Object.keys(command).some((key) => !allowedKeys.includes(key)) ||
+    !validText(command.actor, 100) ||
+    !validText(command.reason, 500) ||
+    (baseline && !['paper-krw', 'paper-usd'].includes(command.accountId)) ||
+    (release && !['system', 'account', 'strategy'].includes(command.scope)) ||
+    (release &&
+      command.scope !== 'system' &&
+      !validText(command.targetId, 200)) ||
+    (release && command.scope === 'system' && command.targetId != null) ||
+    (resolveCancel && !validText(command.clientOrderId, 200))
+  )
+    throw new Error('broker paper 안전 명령 형식이 올바르지 않습니다.');
+  return true;
+}
+
 export function marketTradingCommandSignature(command) {
   validateMarketTradingCommand(command);
   const orderedConfig =
@@ -178,6 +304,86 @@ export async function commandMarketTrading(pool, command, now = Date.now()) {
   });
 }
 
+export function brokerPaperCommandSignature(command) {
+  validateBrokerPaperCommand(command);
+  return createHash('sha256')
+    .update(
+      JSON.stringify({
+        session: MARKET_SESSION,
+        action: command.action,
+        accountId: command.accountId,
+        scope: command.scope,
+        targetId: command.targetId,
+        clientOrderId: command.clientOrderId,
+        actor: command.actor,
+        reason: command.reason,
+      }),
+    )
+    .digest('hex');
+}
+
+export async function commandBrokerPaper(pool, command, now = Date.now()) {
+  validateBrokerPaperCommand(command);
+  const signature = brokerPaperCommandSignature(command);
+  return withTransaction(pool, async (client) => {
+    const result = await client.query(
+      'SELECT payload FROM paper_trading_sessions WHERE id=$1 FOR UPDATE',
+      [MARKET_SESSION],
+    );
+    const state = result.rows[0]?.payload;
+    if (!state) throw new Error('broker paper 원장을 찾을 수 없습니다.');
+    const prior = await client.query(
+      'SELECT signature FROM paper_trading_commands WHERE request_id=$1',
+      [command.requestId],
+    );
+    if (prior.rows.length) {
+      if (prior.rows[0].signature !== signature)
+        throw new Error('같은 요청 번호를 다른 명령에 사용할 수 없습니다.');
+      return;
+    }
+    const book = ensureBrokerPaperBook(state, now);
+    if (command.action === 'broker_baseline')
+      establishBrokerPaperBaseline(
+        book,
+        {
+          accountId: command.accountId,
+          actor: command.actor,
+          reason: command.reason,
+        },
+        now,
+      );
+    else if (command.action === 'broker_release_kill_switch')
+      releaseKillSwitch(
+        book,
+        {
+          scope: command.scope,
+          id: command.targetId,
+          actor: command.actor,
+          reason: command.reason,
+        },
+        now,
+      );
+    else
+      resolveUnknownBrokerCancellation(
+        book,
+        {
+          clientOrderId: command.clientOrderId,
+          actor: command.actor,
+          reason: command.reason,
+        },
+        now,
+      );
+    await client.query(
+      'UPDATE paper_trading_sessions SET payload=$1::jsonb, updated_at=NOW() WHERE id=$2',
+      [JSON.stringify(state), MARKET_SESSION],
+    );
+    await client.query(
+      'INSERT INTO paper_trading_commands (request_id,signature) VALUES ($1,$2)',
+      [command.requestId, signature],
+    );
+  });
+}
+
 const marketItem = (item) => ({
   id: item.fingerprint.trim(),
   sourceId: item.source_id,
@@ -204,7 +410,7 @@ export async function marketNews(pool) {
       i.canonical_url, i.metadata, i.published_at, i.first_seen_at,
       s.name AS source_name, s.official
     FROM intelligence_items i JOIN intelligence_sources s ON s.source_id=i.source_id
-    WHERE i.kind IN ('news','business-news','disclosure') AND i.first_seen_at > NOW() - INTERVAL '7 days'
+    WHERE i.kind IN ('news','business-news','world-news','disclosure') AND i.first_seen_at > NOW() - INTERVAL '7 days'
     ORDER BY i.first_seen_at DESC LIMIT 500`);
   const seen = new Set();
   return news.rows
@@ -317,14 +523,13 @@ export function createMarketRunner(
       ]);
       frame.eventCoverage = eventCoverage;
       for (const instrument of frame.instruments) {
-        const relatedNews = news.filter((item) =>
-          instrument.stockCode
-            ? item.stockCode === instrument.stockCode
-            : item.title.toLowerCase().includes(instrument.name.toLowerCase()),
-        );
-        const relatedEvents = officialEvents.filter(
-          (item) => item.stockCode === instrument.stockCode,
-        );
+        const relatedNews = news.flatMap((item) => {
+          const matchBasis = marketItemMatchBasis(item, instrument);
+          return matchBasis ? [{ ...item, matchBasis }] : [];
+        });
+        const relatedEvents = officialEvents
+          .filter((item) => item.stockCode === instrument.stockCode)
+          .map((item) => ({ ...item, matchBasis: 'stock-code' }));
         const evidence = [
           ...new Map(
             [...relatedEvents, ...relatedNews].map((item) => [item.id, item]),

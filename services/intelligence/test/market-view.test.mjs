@@ -6,6 +6,7 @@ import {
   upgradeEvidenceState,
 } from '../src/trading/market-engine.mjs';
 import { buildMarketTradingView } from '../src/trading/market-view.mjs';
+import { createBrokerPaperBook } from '../src/trading/broker-paper.mjs';
 
 const now = Date.parse('2026-09-11T15:00:00Z');
 const checkedAt = new Date(now).toISOString();
@@ -202,6 +203,37 @@ test('the view reports the currency risk budget and flags a slot-count conflict'
   assert.equal(usd.maxPositions, 4);
   assert.equal(usd.slotsConflict, true);
   assert.ok(view.strategyComparisons.every((child) => child.riskBudgets));
+});
+
+test('the view explains that an identified one-share rehearsal can only resume its exit', () => {
+  const state = sampleState();
+  const book = createBrokerPaperBook({ now });
+  book.observations['paper-krw'] = {
+    accountId: 'paper-krw',
+    market: 'KR',
+    currency: 'KRW',
+    observedAt: checkedAt,
+    cash: 9_726_970,
+    positions: [{ symbol: '005930', quantity: 1 }],
+    openOrders: [],
+    executions: [],
+  };
+  book.reconciliation['paper-krw'] = { status: 'matched', differences: [] };
+  book.orders.push({
+    accountId: 'paper-krw',
+    strategyId: 'broker-paper-rehearsal',
+    symbol: '005930.KS',
+    side: 'buy',
+    filledQuantity: 1,
+    sourceTradeId: 'rehearsal-owned-position',
+    state: 'filled',
+    history: [],
+  });
+  state.brokerPaper = book;
+  const view = buildMarketTradingView(state, 0, news, checkedAt);
+  assert.equal(view.brokerPaperSafety.oneShareRehearsal.mode, 'recover_exit');
+  assert.match(view.brokerPaperSafety.oneShareRehearsal.title, /기존 1주 청산/);
+  assert.match(view.brokerPaperSafety.oneShareRehearsal.detail, /새 매수 없이/);
 });
 test('dashboard projection preserves balances, chart points and all main ledger records without modifying state', () => {
   const state = sampleState();

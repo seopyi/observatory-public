@@ -173,6 +173,7 @@ export type CompanyLens = {
 export type FieldEvent = {
   id: string;
   name: string;
+  source: string;
   category: string;
   dateLabel: string;
   place: string;

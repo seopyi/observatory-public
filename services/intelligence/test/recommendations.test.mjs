@@ -10,7 +10,7 @@ const route = {
   route: 'REVIEW',
   score: 78,
   scoreMeaning: '자동매매 적합도이며 예상 승률이 아닙니다.',
-  policyVersion: 'hybrid-shadow-v1',
+  policyVersion: 'hybrid-shadow-v3',
   strategyId: 'breakout',
   evaluatedAt: new Date(at).toISOString(),
   expiresAt: new Date(at + 300_000).toISOString(),
@@ -50,8 +50,39 @@ test('review routes create one stable recommendation per signal', () => {
   assert.equal(recommendations(state).length, 1);
   assert.equal(recommendations(state)[0].status, 'pending');
   assert.equal(recommendations(state)[0].plan.stopPrice, 95);
+  assert.equal(recommendations(state)[0].evaluation.window, '2026-09');
+  assert.equal(
+    recommendations(state)[0].evaluation.eligibleFromWindow,
+    '2026-10',
+  );
+  assert.equal(recommendations(state)[0].evaluation.fullWindowEligible, false);
+  assert.equal(
+    Object.values(state.hybridExperiment.validationCohorts)[0]
+      .eligibleFromWindow,
+    '2026-10',
+  );
   assert.equal(state.recommendations, undefined);
   assert.equal(state.hybridExperiment.mode, 'shadow');
+});
+
+test('the cohort starts before a signal and only the next full market month qualifies', () => {
+  const state = { id: 'market', recommendations: [] };
+  const watch = {
+    ...route,
+    route: 'WATCH',
+    plan: null,
+  };
+  syncRecommendations(state, [instrument(at, watch)], at);
+  assert.equal(recommendations(state).length, 0);
+  const octoberAt = Date.parse('2026-10-01T01:00:00.000Z');
+  const october = {
+    ...instrument(octoberAt),
+    sessionDate: '2026-10-01',
+  };
+  syncRecommendations(state, [october], octoberAt);
+  assert.equal(recommendations(state).length, 1);
+  assert.equal(recommendations(state)[0].evaluation.window, '2026-10');
+  assert.equal(recommendations(state)[0].evaluation.fullWindowEligible, true);
 });
 
 test('approval waits for a later quote and only records a shadow result', () => {

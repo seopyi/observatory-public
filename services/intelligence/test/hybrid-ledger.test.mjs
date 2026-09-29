@@ -26,7 +26,8 @@ test('legacy recommendation rows migrate without entering the price account', ()
   assert.equal(ledger.positions, undefined);
   assert.deepEqual(ledger.autoPaperTrades, []);
   assert.deepEqual(ledger.audit, []);
-  assert.equal(ledger.version, 2);
+  assert.deepEqual(ledger.validationCohorts, {});
+  assert.equal(ledger.version, 3);
   assert.equal(ensureHybridLedger(state), ledger);
 });
 
@@ -36,7 +37,7 @@ test('read-only compatibility does not mutate a legacy state', () => {
   assert.equal(state.hybridExperiment, undefined);
 });
 
-test('read-only compatibility supplies version-two arrays for an older hybrid ledger', () => {
+test('read-only compatibility supplies version-three collections for an older hybrid ledger', () => {
   const state = {
     id: 'market',
     hybridExperiment: {
@@ -50,5 +51,6 @@ test('read-only compatibility supplies version-two arrays for an older hybrid le
   const view = readHybridLedger(state);
   assert.deepEqual(view.autoPaperTrades, []);
   assert.deepEqual(view.audit, []);
+  assert.deepEqual(view.validationCohorts, {});
   assert.equal(state.hybridExperiment.autoPaperTrades, undefined);
 });
