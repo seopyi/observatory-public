@@ -322,6 +322,29 @@ export async function collectSource(pool, source, config) {
       `SELECT etag, last_modified FROM intelligence_sources WHERE source_id=$1`,
       [source.id],
     );
+    // A source that has to walk pages fetches them itself, through the same
+    // timeout, retry and size policy, and returns one merged result. It is told
+    // which ids are already stored so it can stop at the first page with none new.
+    if (typeof source.collect === 'function') {
+      const known = await pool.query(
+        `SELECT external_id FROM intelligence_items
+          WHERE source_id=$1 AND external_id IS NOT NULL
+            AND published_at >= NOW() - INTERVAL '10 days'`,
+        [source.id],
+      );
+      const { parsed, response } = await source.collect({
+        knownIds: new Set(known.rows.map((row) => row.external_id)),
+        fetchPage: (url) =>
+          fetchWithPolicy(url, {
+            timeoutMs: config.fetchTimeoutMs,
+            retries: config.fetchRetries,
+            userAgent: config.userAgent,
+            headers: source.headers,
+          }),
+      });
+      const counts = await persistResult(pool, source, runId, response, parsed);
+      return { sourceId: source.id, outcome: 'success', ...counts };
+    }
     const resolvedUrl =
       typeof source.resolveUrl === 'function' ? source.resolveUrl() : source.url;
     const response = await fetchWithPolicy(resolvedUrl, {

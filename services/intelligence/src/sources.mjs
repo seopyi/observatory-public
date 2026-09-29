@@ -1,6 +1,6 @@
 import { parseCisaKev } from './adapters/cisa-kev.mjs';
 import { parseCoexEvents } from './adapters/coex-events.mjs';
-import { parseDart } from './adapters/dart.mjs';
+import { DART_LIST_URL, collectDart, parseDart } from './adapters/dart.mjs';
 import { parseEcbFx } from './adapters/ecb-fx.mjs';
 import {
   parseBeaSchedule,
@@ -14,6 +14,7 @@ import {
 import { parseFiscalDebt } from './adapters/fiscal-data.mjs';
 import { parseFredSeries } from './adapters/fred-series.mjs';
 import { parseKrxIndex } from './adapters/krx.mjs';
+import { parseKcmiSeminars } from './adapters/kcmi-seminars.mjs';
 import { parseRss } from './adapters/rss.mjs';
 import { parseSetecEvents } from './adapters/setec-events.mjs';
 import { parseTreasuryYields } from './adapters/treasury-yields.mjs';
@@ -51,8 +52,6 @@ export function sourceRegistry(env = process.env) {
       'https://www.stats.gov.cn/english/PressRelease/ReleaseCalendar/202512/t20251226_1962154.html',
   ).trim();
   const today = new Date();
-  const begin = new Date(today.valueOf() - 7 * 86_400_000);
-  const yyyymmdd = (date) => date.toISOString().slice(0, 10).replaceAll('-', '');
   const currentKostatMonth = () =>
     String(new Date().getMonth() + 1).padStart(2, '0');
   const fredBegin = new Date(today.valueOf() - 850 * 86_400_000)
@@ -186,6 +185,21 @@ export function sourceRegistry(env = process.env) {
       policy: 'Official U.S. government catalog; metadata only.',
       enabled: true,
       parse: parseCisaKev,
+    },
+    {
+      id: 'kcmi-seminars',
+      name: '자본시장연구원 세미나',
+      owner: '자본시장연구원',
+      kind: 'event',
+      adapter: 'kcmi-seminars',
+      url: `https://www.kcmi.re.kr/seminar/json_seminar_list?syear=${today.getFullYear()}`,
+      method: '공식 JSON',
+      interval: 21_600,
+      parserVersion: 'kcmi-seminars-v1',
+      allowedFields: ['title', 'type', 'venue', 'date', 'host', 'canonical_url'],
+      policy: 'Official seminar schedule metadata and original links only.',
+      enabled: true,
+      parse: parseKcmiSeminars,
     },
     {
       id: 'coex-events',
@@ -511,18 +525,27 @@ export function sourceRegistry(env = process.env) {
       owner: '금융감독원',
       kind: 'disclosure',
       adapter: 'dart',
-      url: dartKey
-        ? `https://opendart.fss.or.kr/api/list.json?crtfc_key=${encodeURIComponent(dartKey)}&bgn_de=${yyyymmdd(begin)}&end_de=${yyyymmdd(today)}&page_count=100`
-        : 'https://opendart.fss.or.kr/api/list.json',
+      // Display only. Polls go through collect, which pages the listed-company
+      // list and computes its date window in Seoul time at every call.
+      url: DART_LIST_URL,
       publicUrl: 'https://opendart.fss.or.kr/',
       method: 'API',
       interval: 300,
-      parserVersion: 'dart-v1',
+      parserVersion: 'dart-v2',
       allowedFields: metadataFields,
       policy: 'Official disclosure API; server-side key required.',
       enabled: Boolean(dartKey),
       missingReason: dartKey ? null : 'DART_API_KEY 필요',
       parse: parseDart,
+      collect: dartKey
+        ? ({ fetchPage, knownIds }) =>
+            collectDart({
+              key: dartKey,
+              fetchPage,
+              knownIds,
+              sourceId: 'opendart-disclosures',
+            })
+        : undefined,
     },
     {
       id: 'krx-index',
