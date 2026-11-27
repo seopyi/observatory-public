@@ -218,6 +218,14 @@ export function createUniverseCollector({
   fetchImpl = fetch,
   now = Date.now,
 } = {}) {
+  const listingCache = new Map();
+  async function requestListing(url, format) {
+    const cached = listingCache.get(url);
+    if (cached && now() - cached.at < UNIVERSE_REFRESH_MS) return cached.value;
+    const value = await request(url, format);
+    listingCache.set(url, { at: now(), value });
+    return value;
+  }
   async function request(url, format = 'json') {
     const response = await fetchImpl(url, {
       headers: {
@@ -284,7 +292,7 @@ export function createUniverseCollector({
     let rows = [];
     try {
       const companies = parseKind(
-        await request(UNIVERSE_SOURCES.kind, 'euc-kr'),
+        await requestListing(UNIVERSE_SOURCES.kind, 'euc-kr'),
       );
       for (const market of ['KOSPI', 'KOSDAQ']) {
         try {
@@ -325,8 +333,8 @@ export function createUniverseCollector({
     }
     try {
       const [nasdaq, other, quotes] = await Promise.all([
-        request(UNIVERSE_SOURCES.nasdaq, 'text'),
-        request(UNIVERSE_SOURCES.other, 'text'),
+        requestListing(UNIVERSE_SOURCES.nasdaq, 'text'),
+        requestListing(UNIVERSE_SOURCES.other, 'text'),
         request(UNIVERSE_SOURCES.us),
       ]);
       const directory = [

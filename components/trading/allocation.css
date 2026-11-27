@@ -1,6 +1,6 @@
 .allocation-shell {
-  --allocation-up: #ff6174;
-  --allocation-down: #55a8ff;
+  --allocation-up: var(--destructive);
+  --allocation-down: var(--info);
   width: min(1180px, 100%);
   min-height: 100svh;
   margin: 0 auto;

@@ -68,6 +68,7 @@ function hasExplicitTicker(title, symbol) {
  * phrase or an explicit ticker notation such as $NVDA or (NVDA).
  */
 export function marketItemMatchBasis(item, instrument) {
+  if (item?.symbol && item.symbol === instrument?.symbol) return 'ticker-tag';
   const itemStockCode = String(item?.stockCode ?? '').trim();
   const instrumentStockCode = String(instrument?.stockCode ?? '').trim();
   if (

@@ -1,6 +1,17 @@
+import { recoverablePaperTransportStop } from './broker-paper-stop-policy.mjs';
 import { createHash } from 'node:crypto';
+import { brokerExperimentSummary } from './broker-paper-experiment.mjs';
+import {
+  brokerOrderIdKey,
+  sameBrokerOrderId,
+} from './broker-order-identity.mjs';
 
-export const BROKER_PAPER_SCHEMA_VERSION = 7;
+import {
+  brokerReconciliationAllowsTrading,
+  reviewPaperBuyingPower,
+} from './paper-budget-review.mjs';
+
+export const BROKER_PAPER_SCHEMA_VERSION = 8;
 export const ACCOUNT_READ_KILL_STREAK = 2;
 export const BROKER_ORDER_STATES = Object.freeze([
   'planned',
@@ -69,6 +80,7 @@ export function createBrokerPaperBook(options = {}) {
     accountBaselines: {},
     accountCosts: {},
     brokerFillProgress: {},
+    paperBudgetReviews: {},
     reconciliation: {},
     killSwitches: { system: null, accounts: {}, strategies: {} },
     audit: [],
@@ -114,6 +126,7 @@ export function loadBrokerPaperBook(value) {
   book.accountBaselines ??= {};
   book.accountCosts ??= {};
   book.brokerFillProgress ??= {};
+  book.paperBudgetReviews ??= {};
   book.reconciliation ??= {};
   book.killSwitches ??= { system: null, accounts: {}, strategies: {} };
   book.killSwitches.accounts ??= {};
@@ -123,6 +136,33 @@ export function loadBrokerPaperBook(value) {
 }
 
 export function configureBrokerPaper(book, patch, at = Date.now()) {
+  const scoped = Boolean(patch.accounts);
+  if (scoped) {
+    const accounts = { ...book.readiness.accounts };
+    for (const [id, health] of Object.entries(patch.accounts)) {
+      const previous = accounts[id] ?? {};
+      const streak =
+        health.readReady === true ? 0 : Number(previous.failureStreak ?? 0) + 1;
+      accounts[id] = {
+        ...previous,
+        ...health,
+        failureStreak: streak,
+        ...(health.readReady ? { lastSuccessAt: health.checkedAt } : {}),
+      };
+    }
+    const usable = Object.values(accounts).some((a) => a.readReady);
+    patch = {
+      ...patch,
+      accounts,
+      accountReadReady: usable,
+      approvedMarketData: Object.values(accounts).some(
+        (a) => a.marketDataReady,
+      ),
+      accountErrorCode: usable
+        ? null
+        : (Object.values(accounts).find((a) => a.errorCode)?.errorCode ?? null),
+    };
+  }
   const allowed = [
     'adapterId',
     'contractVerifiedAt',
@@ -136,15 +176,18 @@ export function configureBrokerPaper(book, patch, at = Date.now()) {
     'connectionErrorCode',
     'marketDataErrorCode',
     'accountErrorCode',
+    'accounts',
   ];
   const connectionLost =
     book.readiness.brokerConnected === true && patch.brokerConnected === false;
   const marketDataLost =
+    !scoped &&
     book.readiness.approvedMarketData === true &&
     patch.approvedMarketData === false;
   const previousAccountReadFailureStreak =
     book.readiness.accountReadFailureStreak;
   const accountReadFailedIndependently =
+    !scoped &&
     patch.accountReadReady === false &&
     patch.brokerConnected !== false &&
     patch.approvedMarketData !== false;
@@ -184,7 +227,48 @@ export function configureBrokerPaper(book, patch, at = Date.now()) {
       },
       at,
     );
+  if (scoped)
+    for (const [id, health] of Object.entries(patch.accounts)) {
+      if (health.readReady || health.failureStreak < ACCOUNT_READ_KILL_STREAK)
+        continue;
+      if (book.killSwitches.accounts[id]?.active) continue;
+      const stop = engageKillSwitch(
+        book,
+        {
+          scope: 'account',
+          id,
+          actor: 'system',
+          reason: `broker paper 계좌 읽기가 ${ACCOUNT_READ_KILL_STREAK}회 연속 중단됐습니다.`,
+        },
+        at,
+      );
+      Object.assign(stop.diagnostics, {
+        accountId: id,
+        accountReadReady: false,
+        accountErrorCode: health.errorCode,
+        checkedAt: health.checkedAt,
+        stage: health.stage,
+      });
+    }
   return brokerPaperStatus(book, at);
+}
+
+export function brokerAccountReadiness(book, accountId) {
+  const r = book.readiness ?? {};
+  if (
+    !r.accounts ||
+    !Object.keys(r.accounts).length ||
+    accountId === '__status__'
+  )
+    return r;
+  const a = r.accounts[accountId];
+  return {
+    ...r,
+    accountReadReady: a?.readReady === true,
+    approvedMarketData: a?.marketDataReady === true,
+    checkedAt: a?.checkedAt ?? null,
+    accountErrorCode: a?.errorCode ?? null,
+  };
 }
 
 const brokerExecutionKey = (execution) =>
@@ -266,6 +350,9 @@ function normalizedObservation(input, at) {
     market: input.market ?? null,
     currency: input.currency ?? null,
     cash,
+    cashBasis: input.cashBasis ?? 'broker-cash',
+    buyingPower: optionalNumber(input.buyingPower),
+    exchangeRate: optionalNumber(input.exchangeRate),
     marketValue,
     equity: marketValue === null ? null : cash + marketValue,
     valuationComplete,
@@ -291,6 +378,12 @@ function normalizedObservation(input, at) {
       clientOrderId: item.clientOrderId ?? null,
       brokerOrderId: item.brokerOrderId ?? null,
       symbol: item.symbol ?? null,
+      side: ['buy', 'sell'].includes(item.side) ? item.side : null,
+      orderAt: item.orderAt ?? null,
+      ...(item.observationTimePolicy
+        ? { observationTimePolicy: item.observationTimePolicy }
+        : {}),
+      timeBasis: item.timeBasis ?? 'observed',
       quantity: Number(item.quantity),
       price: Number(item.price),
       fee: Number(item.fee ?? 0),
@@ -534,7 +627,7 @@ const activeSwitch = (value) => value?.active === true;
 
 export function submissionBlockers(book, intent) {
   const reasons = [];
-  const ready = book.readiness;
+  const ready = brokerAccountReadiness(book, intent.accountId);
   const riskReducing = intent.side === 'sell' && intent.leg === 'exit';
   if (book.environment !== 'paper' || book.liveExecution)
     reasons.push('paper 전용 경계가 아닙니다.');
@@ -572,7 +665,7 @@ export function submissionBlockers(book, intent) {
     !book.accountBaselines?.[intent.accountId]
   )
     reasons.push('승인된 broker paper 계좌 기준점이 없습니다.');
-  if (book.reconciliation[intent.accountId]?.status !== 'matched')
+  if (!brokerReconciliationAllowsTrading(book, intent.accountId))
     reasons.push('최근 계좌 대사가 일치하지 않습니다.');
   return reasons;
 }
@@ -747,6 +840,10 @@ export function recordBrokerFill(book, id, fill, at = Date.now()) {
     price: fill.price,
     fee: fill.fee ?? 0,
     at: iso(fill.at ?? at),
+    ...(fill.orderAt ? { orderAt: fill.orderAt } : {}),
+    ...(fill.observationTimePolicy
+      ? { observationTimePolicy: fill.observationTimePolicy }
+      : {}),
   };
   book.executions.unshift(execution);
   transition(
@@ -814,15 +911,15 @@ export function resolveUnknownBrokerCancellation(
   )
     throw new Error('2분 이내의 최신 계좌 관측값이 필요합니다.');
   if (
-    observation.openOrders.some(
-      (item) => item.brokerOrderId === order.brokerOrderId,
+    observation.openOrders.some((item) =>
+      sameBrokerOrderId(item.brokerOrderId, order.brokerOrderId),
     )
   )
     throw new Error(
       '브로커에 미체결 주문이 남아 있어 취소 마감할 수 없습니다.',
     );
   const reconciliation = book.reconciliation?.[order.accountId];
-  const expectedIdentity = `broker:${order.brokerOrderId}`;
+  const expectedIdentity = `broker:${brokerOrderIdKey(order.brokerOrderId)}`;
   const onlyMissingCancelledOrder =
     reconciliation?.status === 'blocked' &&
     reconciliation.differences?.length === 1 &&
@@ -873,7 +970,7 @@ const normalizePositions = (positions = []) =>
   );
 const orderIdentity = (item) =>
   item?.brokerOrderId
-    ? `broker:${item.brokerOrderId}`
+    ? `broker:${brokerOrderIdKey(item.brokerOrderId)}`
     : item?.clientOrderId
       ? `client:${item.clientOrderId}`
       : null;
@@ -929,7 +1026,7 @@ const executionMatches = (internal, broker, priceTolerance) =>
     internal.clientOrderId === broker.clientOrderId) ||
     (internal.brokerOrderId &&
       broker.brokerOrderId &&
-      internal.brokerOrderId === broker.brokerOrderId)) &&
+      sameBrokerOrderId(internal.brokerOrderId, broker.brokerOrderId))) &&
   Number.isFinite(internal.quantity) &&
   Number.isFinite(broker.quantity) &&
   Math.abs(internal.quantity - broker.quantity) <= 1e-9 &&
@@ -997,9 +1094,23 @@ export function reconcileBrokerAccount(book, input, at = Date.now()) {
         broker,
       });
   }
+  const cashReview = reviewPaperBuyingPower(book, input, differences, at);
+  if (
+    !cashReview &&
+    differences.length &&
+    book.paperBudgetReviews?.[input.accountId]
+  )
+    book.paperBudgetReviews[input.accountId].candidate = null;
   const result = {
     accountId: input.accountId,
-    status: differences.length ? 'blocked' : 'matched',
+    status: cashReview
+      ? cashReview.confirmed
+        ? 'operational'
+        : 'checking'
+      : differences.length
+        ? 'blocked'
+        : 'matched',
+    cashReview,
     at: iso(at),
     differences,
   };
@@ -1011,7 +1122,7 @@ export function reconcileBrokerAccount(book, input, at = Date.now()) {
   )
     latestEquity.reconciliationStatus = result.status;
   appendAudit(book, { type: 'reconciliation', ...result });
-  if (differences.length)
+  if (result.status === 'blocked')
     engageKillSwitch(
       book,
       {
@@ -1045,6 +1156,7 @@ export function engageKillSwitch(book, command, at = Date.now()) {
     reason: command.reason,
     actor: command.actor ?? 'system',
     engagedAt: iso(at),
+    diagnostics: { ...book.readiness },
   };
   appendAudit(book, { type: 'kill_switch_engaged', ...parent[key] });
   return parent[key];
@@ -1075,9 +1187,13 @@ export function killSwitchReleaseBlockers(book, command, at = Date.now()) {
   const blockers = [];
   if (!book.readiness?.brokerConnected)
     blockers.push('broker paper 연결이 복구되지 않았습니다.');
-  if (!book.readiness?.approvedMarketData)
+  const releaseReady =
+    command.scope === 'account'
+      ? brokerAccountReadiness(book, command.id)
+      : book.readiness;
+  if (!releaseReady?.approvedMarketData)
     blockers.push('승인된 거래용 시세가 복구되지 않았습니다.');
-  if (!book.readiness?.accountReadReady)
+  if (!releaseReady?.accountReadReady)
     blockers.push('broker paper 계좌 읽기가 복구되지 않았습니다.');
 
   const accountIds =
@@ -1088,6 +1204,26 @@ export function killSwitchReleaseBlockers(book, command, at = Date.now()) {
     blockers.push('최신 broker paper 계좌 관측값이 없습니다.');
 
   for (const accountId of accountIds) {
+    const isolated =
+      command.scope === 'system' &&
+      recoverablePaperTransportStop(book.killSwitches.system) &&
+      activeSwitch(book.killSwitches.accounts[accountId]);
+    if (
+      isolated &&
+      book.readiness.accounts &&
+      (!brokerAccountReadiness(book, accountId).accountReadReady ||
+        !brokerReconciliationAllowsTrading(book, accountId))
+    ) {
+      if (
+        book.orders.some(
+          (o) =>
+            o.accountId === accountId &&
+            ['unknown', 'submitting', 'cancel_pending'].includes(o.state),
+        )
+      )
+        blockers.push(`${accountId} 계좌에 결과 미확정 주문이 남아 있습니다.`);
+      continue;
+    }
     const observation = book.observations?.[accountId];
     const observedAt = Date.parse(observation?.observedAt ?? '');
     if (
@@ -1099,7 +1235,17 @@ export function killSwitchReleaseBlockers(book, command, at = Date.now()) {
       blockers.push(`${accountId} 계좌의 2분 이내 관측값이 없습니다.`);
       continue;
     }
-    if (book.reconciliation?.[accountId]?.status !== 'matched')
+    // A recovered connection outage can be cleared independently of a
+    // reconciliation failure still isolated by its durable account switch.
+    // Other system stops and every account release retain full reconciliation.
+    const isolatedConnectionRecovery =
+      command.scope === 'system' &&
+      recoverablePaperTransportStop(book.killSwitches.system) &&
+      activeSwitch(book.killSwitches.accounts[accountId]);
+    if (
+      !brokerReconciliationAllowsTrading(book, accountId) &&
+      !isolatedConnectionRecovery
+    )
       blockers.push(`${accountId} 계좌 대사가 일치하지 않습니다.`);
     if (!book.accountBaselines?.[accountId])
       blockers.push(`${accountId} 계좌의 승인된 기준점이 없습니다.`);
@@ -1283,7 +1429,7 @@ export function brokerPaperStatus(book, at = Date.now()) {
     blockers.push('읽기 전용 broker paper 계좌 관측값이 없습니다.');
   else if (
     accountIds.some(
-      (accountId) => book.reconciliation[accountId]?.status !== 'matched',
+      (accountId) => !brokerReconciliationAllowsTrading(book, accountId),
     )
   )
     blockers.push('모든 broker paper 계좌의 대사가 일치하지 않습니다.');
@@ -1311,6 +1457,9 @@ export function brokerPaperStatus(book, at = Date.now()) {
       currency: observation.currency,
       observedAt: observation.observedAt,
       cash: observation.cash,
+      cashBasis: observation.cashBasis,
+      buyingPower: observation.buyingPower,
+      exchangeRate: observation.exchangeRate,
       marketValue: observation.marketValue,
       equity: observation.equity,
       valuationComplete: observation.valuationComplete === true,
@@ -1333,6 +1482,11 @@ export function brokerPaperStatus(book, at = Date.now()) {
       baselineAt: baselines[accountId]?.establishedAt ?? null,
       reconciliationStatus:
         book.reconciliation[accountId]?.status ?? 'not_checked',
+      reconciliationTradingReady: brokerReconciliationAllowsTrading(
+        book,
+        accountId,
+      ),
+      cashReview: book.reconciliation[accountId]?.cashReview ?? null,
     };
   });
   const killSwitches = [
@@ -1346,6 +1500,7 @@ export function brokerPaperStatus(book, at = Date.now()) {
       id: item.id,
       reason: item.reason,
       engagedAt: item.engagedAt,
+      diagnostics: item.diagnostics ?? null,
     }));
   return {
     environment: 'paper',
@@ -1355,6 +1510,12 @@ export function brokerPaperStatus(book, at = Date.now()) {
     readiness: { ...book.readiness },
     accounts,
     performance: brokerPaperPerformance(book, at),
+    experiment: brokerExperimentSummary(book, at),
+    experiments: {
+      KRW: brokerExperimentSummary(book, at),
+      USD: brokerExperimentSummary(book, at, 'USD'),
+    },
+    lastRun: book.lastRun ?? null,
     killSwitches,
     orders: book.orders.length,
     unknownOrders: book.orders.filter((order) => order.state === 'unknown')

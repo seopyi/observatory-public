@@ -1,7 +1,7 @@
 .portfolio-shell {
-  --portfolio-up: #ff6174;
-  --portfolio-down: #55a8ff;
-  --portfolio-green: #58d6a4;
+  --portfolio-up: var(--destructive);
+  --portfolio-down: var(--info);
+  --portfolio-green: var(--success);
   width: min(1480px, 100%);
   min-height: 100svh;
   margin: 0 auto;
@@ -77,7 +77,7 @@
 .portfolio-livebar > div { display: flex; align-items: center; gap: 8px; }
 .portfolio-livebar > div > span { width: 7px; height: 7px; border-radius: 50%; }
 .portfolio-livebar .is-live > span { background: var(--portfolio-green); box-shadow: 0 0 10px color-mix(in srgb, var(--portfolio-green) 72%, transparent); animation: portfolio-pulse 1.8s infinite; }
-.portfolio-livebar .is-warn > span { background: #f3bd5c; }
+.portfolio-livebar .is-warn > span { background: var(--warning); }
 .portfolio-livebar p { margin: 0; color: var(--muted-foreground); }
 .portfolio-livebar time { display: flex; align-items: center; gap: 6px; color: var(--muted-foreground); }
 .portfolio-livebar time svg { width: 13px; }
@@ -111,14 +111,14 @@
   background:
     radial-gradient(circle at 22% 0%, color-mix(in oklab, var(--primary) 11%, transparent), transparent 52%),
     color-mix(in oklab, var(--card) 90%, transparent);
-  box-shadow: 0 18px 55px rgb(0 0 0 / .18);
+  box-shadow: 0 18px 55px rgb(38 53 47 / .06);
 }
 .portfolio-kicker { color: var(--primary); font-size: 10px; font-weight: 800; letter-spacing: .15em; }
 .portfolio-overview-copy h2 { margin: 7px 0 5px; font-size: clamp(25px, 3vw, 38px); letter-spacing: -.055em; }
 .portfolio-overview-copy p,
 .portfolio-section-heading p { margin: 0; color: var(--muted-foreground); font-size: 13px; line-height: 1.6; }
 .portfolio-overview-badges { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 22px; }
-.portfolio-overview-badges span { display: inline-flex; align-items: center; gap: 5px; padding: 6px 9px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted-foreground); background: rgb(255 255 255 / .018); font-size: 11px; }
+.portfolio-overview-badges span { display: inline-flex; align-items: center; gap: 5px; padding: 6px 9px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted-foreground); background: var(--muted); font-size: 11px; }
 .portfolio-overview-badges svg { width: 13px; }
 .portfolio-books { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .portfolio-book { min-width: 0; padding: 19px; border: 1px solid color-mix(in oklab, var(--border) 88%, transparent); border-radius: 14px; background: color-mix(in oklab, var(--background) 42%, transparent); }
@@ -147,9 +147,9 @@
   border-radius: 13px;
 }
 .portfolio-broker-bar.is-safe { border-color: color-mix(in srgb, var(--portfolio-green) 34%, var(--border)); background: color-mix(in srgb, var(--portfolio-green) 5%, var(--card)); }
-.portfolio-broker-bar.is-alert { border-color: color-mix(in srgb, #f3bd5c 38%, var(--border)); background: color-mix(in srgb, #f3bd5c 5%, var(--card)); }
+.portfolio-broker-bar.is-alert { border-color: color-mix(in srgb, var(--warning) 38%, var(--border)); background: color-mix(in srgb, var(--warning) 5%, var(--card)); }
 .portfolio-broker-icon { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 9px; color: var(--portfolio-green); background: color-mix(in srgb, var(--portfolio-green) 10%, transparent); }
-.portfolio-broker-bar.is-alert .portfolio-broker-icon { color: #f3bd5c; background: color-mix(in srgb, #f3bd5c 10%, transparent); }
+.portfolio-broker-bar.is-alert .portfolio-broker-icon { color: var(--warning); background: color-mix(in srgb, var(--warning) 10%, transparent); }
 .portfolio-broker-icon svg { width: 18px; }
 .portfolio-broker-copy b,
 .portfolio-broker-copy span { display: block; }

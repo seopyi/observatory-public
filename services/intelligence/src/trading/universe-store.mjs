@@ -1,3 +1,4 @@
+import { acquireClient, releaseClient } from '../db.mjs';
 import {
   createUniverseCollector,
   universeSummary,
@@ -9,6 +10,7 @@ import { enqueueSymbols } from './history-backfill.mjs';
 const universeSnapshots = new WeakMap();
 const universeSearchIndexes = new WeakMap();
 const UNIVERSE_RETRY_MS = 30_000;
+export const UNIVERSE_WORK_LOCK = 20261008;
 const UNIVERSE_VERSION_COLUMNS =
   'updated_at::text AS updated_at, xmin::text AS revision';
 
@@ -105,7 +107,11 @@ async function recordListingHistory(client, universe) {
 
 export function createUniverseRunner(
   pool,
-  { collect = createUniverseCollector(), now = Date.now } = {},
+  {
+    collect = createUniverseCollector(),
+    now = Date.now,
+    refreshMs = UNIVERSE_REFRESH_MS,
+  } = {},
 ) {
   let busy = false,
     nextCheckAt = 0;
@@ -116,9 +122,11 @@ export function createUniverseRunner(
     let client,
       locked = false;
     try {
-      client = await pool.connect();
+      client = await acquireClient(pool);
       locked = (
-        await client.query('SELECT pg_try_advisory_lock(20260913) AS locked')
+        await client.query(
+          `SELECT pg_try_advisory_lock(${UNIVERSE_WORK_LOCK}) AS locked`,
+        )
       ).rows[0].locked;
       if (!locked) return;
       const prior = (
@@ -126,12 +134,13 @@ export function createUniverseRunner(
           "SELECT payload->>'checkedAt' AS checked_at FROM paper_market_universe WHERE id='global'",
         )
       ).rows[0];
-      const refreshAt = Date.parse(prior?.checked_at) + UNIVERSE_REFRESH_MS;
+      const refreshAt = Date.parse(prior?.checked_at) + refreshMs;
       if (refreshAt > now()) {
-        nextCheckAt = Math.min(refreshAt, now() + UNIVERSE_REFRESH_MS);
+        nextCheckAt = Math.min(refreshAt, now() + refreshMs);
         return;
       }
       const next = await collect();
+      next.refreshSeconds = refreshMs / 1000;
       await client.query(
         "INSERT INTO paper_market_universe (id,payload) VALUES ('global',$1::jsonb) ON CONFLICT(id) DO UPDATE SET payload=EXCLUDED.payload, updated_at=NOW()",
         [JSON.stringify(next)],
@@ -152,9 +161,9 @@ export function createUniverseRunner(
         }
       }
       const completedAt = now(),
-        nextRefreshAt = Date.parse(next.checkedAt) + UNIVERSE_REFRESH_MS;
+        nextRefreshAt = Date.parse(next.checkedAt) + refreshMs;
       nextCheckAt = Math.min(
-        completedAt + UNIVERSE_REFRESH_MS,
+        completedAt + refreshMs,
         Math.max(
           completedAt + UNIVERSE_RETRY_MS,
           Number.isFinite(nextRefreshAt) ? nextRefreshAt : completedAt,
@@ -168,9 +177,9 @@ export function createUniverseRunner(
     } finally {
       if (locked)
         await client
-          .query('SELECT pg_advisory_unlock(20260913)')
+          .query(`SELECT pg_advisory_unlock(${UNIVERSE_WORK_LOCK})`)
           .catch(() => {});
-      client?.release();
+      releaseClient(client);
       busy = false;
     }
   };

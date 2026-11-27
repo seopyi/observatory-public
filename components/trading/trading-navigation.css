@@ -1,0 +1,45 @@
+.account-navigation {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  border-bottom: 1px solid var(--border);
+  margin: 16px 0 24px;
+  overflow-x: auto;
+}
+.account-navigation a,
+.account-navigation button {
+  appearance: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  padding: 15px 1px;
+  color: var(--muted-foreground);
+  background: transparent;
+  text-decoration: none;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.account-navigation .active {
+  color: var(--foreground);
+  border-bottom-color: var(--primary);
+}
+.account-navigation a:hover,
+.account-navigation button:hover {
+  color: var(--foreground);
+}
+.account-navigation a:focus-visible,
+.account-navigation button:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+.account-navigation .account-navigation-research {
+  margin-left: auto;
+}
+@media (max-width: 600px) {
+  .account-navigation {
+    gap: 20px;
+    margin-bottom: 16px;
+  }
+}

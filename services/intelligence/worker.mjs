@@ -3,6 +3,7 @@ import { loadConfig } from './src/config.mjs';
 import { createPool, initializeSchema, waitForDatabase } from './src/db.mjs';
 import { sourceRegistry } from './src/sources.mjs';
 import { refreshResearchPrices } from './src/trading/allocation-store.mjs';
+import { refreshDartEventFacts } from './src/adapters/dart-event-facts.mjs';
 
 // ETF and FX closes for the allocation paper account. Daily bars settle once a
 // day, so a few refreshes are plenty; a failed one waits for the next turn.
@@ -46,6 +47,7 @@ async function run() {
     if (!once) refreshResearchInBackground();
     try {
       const results = await collectDueSources(pool, sources, config, { all: once });
+      await refreshDartEventFacts(pool, config);
       if (results.length > 0) {
         const summary = results
           .map((result) => `${result.sourceId}:${result.outcome}`)

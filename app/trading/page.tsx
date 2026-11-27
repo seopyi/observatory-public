@@ -1,11 +1,26 @@
-import { TradingDashboard } from '@/components/trading/trading-dashboard';
+import { TradingAccountDashboard } from '@/components/trading/trading-account-dashboard';
 
 export const metadata = {
-  title: '자동매매 실험실 · 개인 세계 관측소',
+  title: '내 자동매매 계좌 · 개인 세계 관측소',
   description:
-    '한국·미국 실제 종목의 가격과 거래량으로 판단하고 가상 자금으로 자동 모의매매하는 실험실',
+    '보유 주식, 자동 매수·매도 내역과 종목별 손익을 확인하는 모의투자 계좌',
 };
 
-export default function TradingPage() {
-  return <TradingDashboard />;
+export default async function TradingPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const params = await searchParams;
+  return (
+    <TradingAccountDashboard
+      initialTab={
+        params.tab === 'orders' || params.tab === 'pnl' ? params.tab : 'assets'
+      }
+      initialAccount={
+        typeof params.account === 'string' ? params.account : 'kis-paper'
+      }
+      initialCurrency={params.currency === 'USD' ? 'USD' : 'KRW'}
+    />
+  );
 }

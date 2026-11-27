@@ -194,7 +194,7 @@ export function TradingCharts({ data }: { data: TradingSnapshot | null }) {
                       type="linear"
                       dataKey="high"
                       name="고가"
-                      stroke="#73d8b2"
+                      stroke="var(--success)"
                       strokeWidth={1}
                       strokeOpacity={0.55}
                       dot={false}
@@ -214,7 +214,7 @@ export function TradingCharts({ data }: { data: TradingSnapshot | null }) {
                       type="linear"
                       dataKey="low"
                       name="저가"
-                      stroke="#f58c8c"
+                      stroke="var(--destructive)"
                       strokeWidth={1}
                       strokeOpacity={0.55}
                       dot={false}
@@ -242,7 +242,11 @@ export function TradingCharts({ data }: { data: TradingSnapshot | null }) {
                       <ReferenceLine
                         key={o.id}
                         x={Date.parse(o.filledAt)}
-                        stroke={o.side === 'buy' ? '#73d8b2' : '#f58c8c'}
+                        stroke={
+                          o.side === 'buy'
+                            ? 'var(--success)'
+                            : 'var(--destructive)'
+                        }
                         label={{
                           value: o.side === 'buy' ? '매수' : '매도',
                           fill: 'var(--foreground)',
@@ -253,9 +257,13 @@ export function TradingCharts({ data }: { data: TradingSnapshot | null }) {
                 {position?.risk && (
                   <ReferenceLine
                     y={position.risk.stopPrice}
-                    stroke="#f58c8c"
+                    stroke="var(--destructive)"
                     strokeDasharray="4 4"
-                    label={{ value: '손절선', fill: '#f58c8c', fontSize: 12 }}
+                    label={{
+                      value: '손절선',
+                      fill: 'var(--destructive)',
+                      fontSize: 12,
+                    }}
                   />
                 )}
                 {range !== 'daily' && recommendation?.plan && (
@@ -272,22 +280,22 @@ export function TradingCharts({ data }: { data: TradingSnapshot | null }) {
                     />
                     <ReferenceLine
                       y={recommendation.plan.entryPrice}
-                      stroke="#e4bd70"
+                      stroke="var(--warning)"
                       strokeDasharray="3 3"
                       label={{
                         value: '계획 진입',
-                        fill: '#e4bd70',
+                        fill: 'var(--warning)',
                         fontSize: 11,
                       }}
                     />
                     {recommendation.plan.triggerPrice && (
                       <ReferenceLine
                         y={recommendation.plan.triggerPrice}
-                        stroke="#9aa8ff"
+                        stroke="var(--chart-3)"
                         strokeDasharray="2 5"
                         label={{
                           value: '진입 기준',
-                          fill: '#9aa8ff',
+                          fill: 'var(--chart-3)',
                           fontSize: 11,
                         }}
                       />
@@ -297,21 +305,21 @@ export function TradingCharts({ data }: { data: TradingSnapshot | null }) {
                         recommendation.plan.invalidationPrice ??
                         recommendation.plan.stopPrice
                       }
-                      stroke="#f58c8c"
+                      stroke="var(--destructive)"
                       strokeDasharray="4 4"
                       label={{
                         value: '손절·무효화',
-                        fill: '#f58c8c',
+                        fill: 'var(--destructive)',
                         fontSize: 11,
                       }}
                     />
                     <ReferenceLine
                       y={recommendation.plan.targetPrice}
-                      stroke="#73d8b2"
+                      stroke="var(--success)"
                       strokeDasharray="4 4"
                       label={{
                         value: '추천 목표',
-                        fill: '#73d8b2',
+                        fill: 'var(--success)',
                         fontSize: 11,
                       }}
                     />
@@ -424,7 +432,11 @@ export function TradingCharts({ data }: { data: TradingSnapshot | null }) {
               <Line
                 dataKey="pnl"
                 type="linear"
-                stroke={(account?.pnl ?? 0) < 0 ? '#f58c8c' : '#73d8b2'}
+                stroke={
+                  (account?.pnl ?? 0) < 0
+                    ? 'var(--destructive)'
+                    : 'var(--success)'
+                }
                 strokeWidth={2}
                 dot={false}
                 isAnimationActive={false}

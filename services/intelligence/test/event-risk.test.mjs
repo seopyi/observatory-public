@@ -61,7 +61,7 @@ test('recent allowlisted publisher news can only lower a setup to caution', () =
     now,
   );
   assert.equal(result.status, 'caution');
-  assert.equal(result.policyVersion, 'event-risk-v3');
+  assert.equal(result.policyVersion, 'event-risk-v4');
   assert.equal(result.trustedNewsItems.length, 1);
   assert.equal(result.trustedNewsItems[0].trustTier, 'established-publisher');
   assert.match(result.reasons[0], /확인 필요/);

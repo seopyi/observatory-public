@@ -11,7 +11,18 @@ store article bodies, images, cookies, or raw responses.
 3. Run `npm run worker:once` for an initial collection.
 4. Run `npm run worker` for scheduled collection and `npm run server` for the API.
 
-`GET /health` reports database readiness. `GET /v1/snapshot` always uses this
+`GET /health` reports database readiness and market collection receipt freshness.
+After a three-minute startup grace period, a receipt older than five minutes
+returns HTTP 503 even if the API and database still respond. This measures the
+collection cycle, not whether a delayed public quote can authorize a trade.
+Market requests have a 12-second deadline covering response headers and JSON;
+the read/collection phase has a two-minute deadline. An expired cycle aborts
+requests, releases its advisory lock, and backs off for 5–60 seconds before
+retrying. Late responses cannot commit abandoned frames. Commits remain atomic.
+Docker marks a stale service unhealthy; its restart policy alone does not
+restart an unhealthy running process. The bounded collection handles retries.
+
+`GET /v1/snapshot` always uses this
 shape: `{ generatedAt, items, events, metrics, sources, stats }`. Query limits
 can be set with `?items=100&events=100&metrics=100` (maximum 500 each).
 
@@ -38,12 +49,32 @@ three durable-ledger, concurrency, restart, and broker-paper integration tests.
 
 ## Forward validation
 
-Hybrid recommendations use the frozen `hybrid-forward-v3` policy. Evidence is
+Hybrid recommendations use the frozen `hybrid-forward-v5` policy. Evidence is
 isolated by strategy and market (`KR` or `US`), and its month is assigned from
 the exchange session in `Asia/Seoul` or `America/New_York`, never from the
 server's UTC month. When a policy or configuration cohort starts during a
 month, that partial month is retained for inspection but excluded from
 promotion; only the following full local calendar month can qualify.
+
+v5 revalidates a signal on newly completed minute data and records its entry
+at the current observed price and actual revalidation time. It never uses a
+past minute's open after seeing that minute's result. Outcomes watch only bars
+starting at or after the recorded fill. An uncertain stop/target ordering takes the
+conservative stop-first result rather than dropping a possible loss. Cost
+stress doubles entry and exit slippage, both fees, and sell tax. Every filled
+outcome in a completed eligible cohort must be resolved and measurable before
+that cohort can promote a strategy. Prior policies remain historical evidence
+and cannot promote v5. See [the logic audit](../../docs/trading-logic-audit-2026-09-30.md).
+
+Weekly analysis is now stored on the first accepted market frame after Monday
+00:00 Asia/Seoul. The trading dashboard shows frozen reports, account equity
+changes by currency, signal costs and missing outcomes. Strategy proposals own
+empty independent candidate and control ledgers; both observe only new frames.
+No settings change automatically. All four strategy/market scopes must pass
+the forward and control-comparison gates before an idle, empty baseline account
+can apply a proposal. Use `strategy_propose`, `strategy_cancel`, and
+`strategy_apply` commands with unique request IDs. See
+[the weekly workflow](../../docs/weekly-strategy-review-2026-09-30.md) for details.
 
 v3 adds two gates. The average R must clear zero at its 95% lower bound, with
 the standard error clustered by entry session, because signals that fire on
@@ -198,3 +229,33 @@ history is re-read with a seven-day overlapping window aligned to the account
 market calendar (Seoul for KRW and New York for USD), which bounds the API date
 range during long-running rehearsals while still catching delayed or cumulative
 fill updates.
+
+### News and announcement decisions
+
+The event-intelligence layer connects monitored stocks to DART originals, SEC
+filings/XBRL and official economic calendars. New entries and pending buys
+recheck current source coverage, disclosure risk and announcement windows.
+Actual results are compared only with matching estimates received before the
+announcement. A separate paired forward study records technical signals with
+and without the additional event filter; it cannot change account balances or
+promote a strategy automatically. Existing ledgers remain intact.
+
+The research dashboard accepts reviewed facts and confirmed company schedules.
+`node event-import.mjs /absolute/evidence.json --validate` checks a file before
+import. A licensed JSON feed and AI extraction proposals are optional and off
+until configured. See [the implementation and evidence schema](../../docs/event-intelligence.md).
+
+## Intraday loss audit and paired validation
+
+`GET /v1/trading/validation` joins closed broker fills to frozen signal evidence
+and reports exit causes, assumed costs and observed submission/fill latency.
+`GET /v1/trading/strategies/review` includes the same `intradayValidation` data.
+`npm run intraday:review` prints a read-only JSON report.
+
+New observations retain a registered relaxed/conservative admission comparison
+and a separate research exit trial: original stop/target/time versus raising the
+stop to the entry price after a completed minute reaches 1R, effective from the
+following minute. Both arms share the entry plan and costs. Missing data stays
+excluded; historical comparisons stay exploratory. These are signal-level
+research outcomes, not broker fills or portfolio returns, and cannot promote
+the candidate automatically. See [the audit and operating evidence](../../docs/kis-order-recovery-and-validation-2026-11-09.md).

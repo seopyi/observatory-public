@@ -1,4 +1,5 @@
 import type { TradingHorizon, TradingSnapshot } from '@/lib/trading';
+import { IntradayExperimentPanel } from './intraday-experiment-panel';
 
 type StrategyComparison = NonNullable<
   TradingSnapshot['strategyComparisons']
@@ -46,6 +47,7 @@ export function ResearchPanels({ data }: { data: TradingSnapshot | null }) {
   if (!data?.strategies) return null;
   return (
     <>
+      <IntradayExperimentPanel experiment={data.intradayExperiment} />
       <section className="trading-panel trading-market-panel">
         <div className="trading-panel-heading">
           <div>
@@ -130,11 +132,13 @@ export function ResearchPanels({ data }: { data: TradingSnapshot | null }) {
                     <span
                       className={`trading-feed-state ${strategy.status === 'unavailable' ? 'closed' : 'ready'}`}
                     >
-                      {strategy.status === 'unavailable'
-                        ? '자료 미연결'
-                        : strategy.status === 'comparison'
-                          ? '비교 전용'
-                          : '자동 모의매매'}
+                      {strategy.id === 'event'
+                        ? '모의 비교 검증'
+                        : strategy.status === 'unavailable'
+                          ? '자료 미연결'
+                          : strategy.status === 'comparison'
+                            ? '비교 전용'
+                            : '자동 모의매매'}
                     </span>
                   </div>
                 </div>

@@ -4,6 +4,7 @@ import { DART_LIST_URL, collectDart, parseDart } from './adapters/dart.mjs';
 import { parseEcbFx } from './adapters/ecb-fx.mjs';
 import {
   parseBeaSchedule,
+  parseBlsSchedule,
   parseBojSchedule,
   parseBokSchedule,
   parseEcbSchedule,
@@ -16,8 +17,23 @@ import { parseFredSeries } from './adapters/fred-series.mjs';
 import { parseKrxIndex } from './adapters/krx.mjs';
 import { parseKcmiSeminars } from './adapters/kcmi-seminars.mjs';
 import { parseRss } from './adapters/rss.mjs';
+import { collectSecFilings } from './adapters/sec-filings.mjs';
+import { collectEventEvidenceFeed } from './adapters/event-evidence-feed.mjs';
+import {
+  EARNINGS_PROVIDERS,
+  collectPublicEarnings,
+  collectDartEarningsCalendar,
+  parseNasdaqEarningsDate,
+  parseNasdaqEarningsForecast,
+  parseNaverEarningsForecast,
+} from './adapters/earnings-evidence.mjs';
 import { parseSetecEvents } from './adapters/setec-events.mjs';
 import { parseTreasuryYields } from './adapters/treasury-yields.mjs';
+import {
+  collectDartFinancials,
+  FINANCIAL_SOURCE,
+  FINANCIAL_PARSER,
+} from './adapters/dart-financials.mjs';
 
 const metadataFields = [
   'title',
@@ -44,6 +60,8 @@ const rss = ({ id, name, owner, url, interval, kind, policy }) => ({
 });
 
 export function sourceRegistry(env = process.env) {
+  const evidenceFeedUrl = String(env.EVENT_EVIDENCE_FEED_URL ?? '').trim();
+  const evidenceFeedToken = String(env.EVENT_EVIDENCE_FEED_TOKEN ?? '').trim();
   const dartKey = String(env.DART_API_KEY ?? '').trim();
   const krxKey = String(env.KRX_AUTH_KEY ?? '').trim();
   const krxEndpoint = String(env.KRX_ENDPOINT ?? '').trim();
@@ -108,6 +126,177 @@ export function sourceRegistry(env = process.env) {
   });
 
   return [
+    {
+      id: FINANCIAL_SOURCE,
+      name: '국내 정기 실적·재무제표',
+      owner: 'OpenDART',
+      kind: 'financial-data',
+      adapter: 'dart-financials',
+      url: 'https://opendart.fss.or.kr/api/fnlttSinglAcnt.json',
+      method: '공식 재무 JSON · 원본 접수번호 대조',
+      interval: 900,
+      parserVersion: FINANCIAL_PARSER,
+      allowedFields: [
+        'rcept_no',
+        'bsns_year',
+        'reprt_code',
+        'fs_div',
+        'currency',
+        'thstrm_dt',
+        'frmtrm_dt',
+        'thstrm_add_amount',
+        'frmtrm_add_amount',
+        'account_id',
+        'thstrm_amount',
+      ],
+      enabled: Boolean(dartKey),
+      missingReason: 'DART_API_KEY required',
+      policy:
+        'Immutable first receipt. Explicit cumulative dates, currency and scope; same-filing cash flow. No synthesized consensus or valuation.',
+      fetchPolicy: { retries: 0, timeoutMs: 10000 },
+      collect: (context) => collectDartFinancials(context, { apiKey: dartKey }),
+    },
+    ...[
+      {
+        id: EARNINGS_PROVIDERS.calendar,
+        name: '미국 실적 발표 예상 일정',
+        owner: 'Nasdaq / Zacks',
+        currency: 'USD',
+        kind: 'schedule',
+        interval: 3600,
+        parser: parseNasdaqEarningsDate,
+        path: (symbol) =>
+          `https://api.nasdaq.com/api/analyst/${encodeURIComponent(symbol)}/earnings-date`,
+      },
+      {
+        id: EARNINGS_PROVIDERS.usForecast,
+        name: '미국 분기 EPS 시장 예상치',
+        owner: 'Nasdaq / Zacks',
+        currency: 'USD',
+        kind: 'forecast',
+        interval: 21600,
+        parser: parseNasdaqEarningsForecast,
+        path: (symbol) =>
+          `https://api.nasdaq.com/api/analyst/${encodeURIComponent(symbol)}/earnings-forecast`,
+      },
+      {
+        id: EARNINGS_PROVIDERS.krForecast,
+        name: '국내 분기 시장 예상치',
+        owner: 'Npay 증권',
+        currency: 'KRW',
+        kind: 'forecast',
+        interval: 21600,
+        parser: parseNaverEarningsForecast,
+        path: (symbol) =>
+          `https://m.stock.naver.com/api/stock/${symbol.slice(0, 6)}/finance/quarter`,
+      },
+    ].map((feed) => ({
+      id: feed.id,
+      name: feed.name,
+      owner: feed.owner,
+      kind: 'earnings-data',
+      adapter: 'public-earnings',
+      url:
+        feed.currency === 'USD'
+          ? 'https://www.nasdaq.com/market-activity/earnings'
+          : 'https://stock.naver.com/',
+      method: '공개 JSON · 최초 수신 기록',
+      interval: feed.interval,
+      parserVersion:
+        feed.kind === 'schedule'
+          ? 'public-earnings-date-v2'
+          : 'public-earnings-v1',
+      allowedFields: [
+        'symbol',
+        'startsAt',
+        'fiscalEnd',
+        'consensusEPSForecast',
+        'noOfEstimates',
+        'financeInfo',
+      ],
+      enabled: env.PUBLIC_EARNINGS_ENABLED !== 'false',
+      policy:
+        'Public observations for private local research; estimates remain provider estimates. Missing basis/units prevent actual-result comparison. No paid account or API token.',
+      fetchPolicy: { retries: 0, timeoutMs: 10000 },
+      collect: (context) =>
+        collectPublicEarnings(context, { sourceId: feed.id, ...feed }),
+    })),
+    {
+      id: EARNINGS_PROVIDERS.krCalendar,
+      name: '국내 실적 발표 기업설명회 일정',
+      owner: 'OpenDART',
+      kind: 'earnings-data',
+      adapter: 'dart-earnings-calendar',
+      url: 'https://opendart.fss.or.kr/api/document.xml',
+      method: '공식 공시 ZIP/XML',
+      interval: 900,
+      parserVersion: 'dart-earnings-calendar-v2',
+      allowedFields: ['stockCode', 'reportName', '일자', '시간', '목적'],
+      enabled: Boolean(dartKey) && env.PUBLIC_EARNINGS_ENABLED !== 'false',
+      missingReason: 'DART_API_KEY required',
+      policy:
+        'Only explicit financial-results IR dates and times from the original DART document; other IR meetings are excluded.',
+      fetchPolicy: { retries: 0, timeoutMs: 10000 },
+      collect: (context) =>
+        collectDartEarningsCalendar(context, { apiKey: dartKey }),
+    },
+    ...(evidenceFeedUrl
+      ? [
+          {
+            id: 'event-evidence-feed',
+            name: '연결한 실적 예상치·발표 일정 자료',
+            owner: 'Configured evidence provider',
+            kind: 'event-evidence',
+            adapter: 'event-evidence-feed',
+            url: evidenceFeedUrl,
+            method: 'JSON API',
+            interval: 300,
+            parserVersion: 'event-evidence-feed-v1',
+            allowedFields: [
+              'symbol',
+              'eventId',
+              'facts',
+              'sourceUrl',
+              'publishedAt',
+              'startsAt',
+            ],
+            policy:
+              'User-configured/licensed data snapshots; immutable first receipt and cited evidence only.',
+            enabled: true,
+            headers: evidenceFeedToken
+              ? { authorization: `Bearer ${evidenceFeedToken}` }
+              : {},
+            collect: (context) =>
+              collectEventEvidenceFeed(context, evidenceFeedUrl),
+          },
+        ]
+      : []),
+    {
+      id: 'sec-filings',
+      name: 'SEC EDGAR 감시 종목 공시',
+      owner: 'U.S. Securities and Exchange Commission',
+      kind: 'disclosure',
+      adapter: 'sec-filings',
+      url: 'https://www.sec.gov/search-filings',
+      method: '공식 JSON API',
+      interval: 900,
+      parserVersion: 'sec-filings-v2',
+      allowedFields: [
+        ...metadataFields,
+        'accession',
+        'symbol',
+        'reportDate',
+        'XBRL facts',
+      ],
+      policy:
+        'SEC public API; monitored companies only, sequential requests below 10/sec; source links retained.',
+      enabled: true,
+      collect: collectSecFilings,
+      userAgent:
+        env.SEC_USER_AGENT ||
+        env.INTELLIGENCE_USER_AGENT ||
+        'PersonalWorldObservatory/0.1 (+private-local-use)',
+    },
     rss({
       id: 'aws-whats-new',
       name: 'AWS What’s New',
@@ -142,7 +331,8 @@ export function sourceRegistry(env = process.env) {
       url: 'https://feeds.bbci.co.uk/news/world/rss.xml',
       interval: 600,
       kind: 'world-news',
-      policy: 'Official RSS under BBC feed terms; metadata and original links only.',
+      policy:
+        'Official RSS under BBC feed terms; metadata and original links only.',
     }),
     rss({
       id: 'bbc-business',
@@ -151,7 +341,8 @@ export function sourceRegistry(env = process.env) {
       url: 'https://feeds.bbci.co.uk/news/business/rss.xml',
       interval: 600,
       kind: 'business-news',
-      policy: 'Official RSS under BBC feed terms; metadata and original links only.',
+      policy:
+        'Official RSS under BBC feed terms; metadata and original links only.',
     }),
     rss({
       id: 'kisa-security',
@@ -196,7 +387,14 @@ export function sourceRegistry(env = process.env) {
       method: '공식 JSON',
       interval: 21_600,
       parserVersion: 'kcmi-seminars-v1',
-      allowedFields: ['title', 'type', 'venue', 'date', 'host', 'canonical_url'],
+      allowedFields: [
+        'title',
+        'type',
+        'venue',
+        'date',
+        'host',
+        'canonical_url',
+      ],
       policy: 'Official seminar schedule metadata and original links only.',
       enabled: true,
       parse: parseKcmiSeminars,
@@ -404,9 +602,26 @@ export function sourceRegistry(env = process.env) {
       interval: 21_600,
       parserVersion: 'bea-calendar-v2',
       allowedFields: ['release_date', 'release_time', 'release_title'],
-      policy: 'Official release schedule; titles, times, and original link only.',
+      policy:
+        'Official release schedule; titles, times, and original link only.',
       enabled: true,
       parse: parseBeaSchedule,
+    },
+    {
+      id: 'bls-release-calendar',
+      name: '미국 BLS 물가·고용 발표 일정',
+      owner: 'U.S. Bureau of Labor Statistics',
+      kind: 'economic-calendar',
+      adapter: 'bls-calendar',
+      url: 'https://www.bls.gov/schedule/news_release/bls.ics',
+      method: '공식 iCalendar',
+      interval: 21_600,
+      parserVersion: 'bls-calendar-v2',
+      allowedFields: ['SUMMARY', 'DTSTART', 'UID'],
+      policy:
+        'Official release calendar; dates, release names and source links only.',
+      enabled: true,
+      parse: parseBlsSchedule,
     },
     {
       id: 'fed-fomc-calendar',
@@ -419,7 +634,8 @@ export function sourceRegistry(env = process.env) {
       interval: 21_600,
       parserVersion: 'fed-calendar-v2',
       allowedFields: ['meeting_month', 'meeting_date'],
-      policy: 'Official FOMC calendar; schedule metadata and original link only.',
+      policy:
+        'Official FOMC calendar; schedule metadata and original link only.',
       enabled: true,
       parse: parseFedSchedule,
     },
@@ -434,7 +650,8 @@ export function sourceRegistry(env = process.env) {
       interval: 21_600,
       parserVersion: 'bok-calendar-v2',
       allowedFields: ['meeting_date'],
-      policy: 'Official monetary-policy meeting schedule; date and original link only.',
+      policy:
+        'Official monetary-policy meeting schedule; date and original link only.',
       enabled: true,
       parse: parseBokSchedule,
     },
@@ -449,7 +666,8 @@ export function sourceRegistry(env = process.env) {
       interval: 21_600,
       parserVersion: 'ecb-calendar-v2',
       allowedFields: ['meeting_date', 'meeting_title'],
-      policy: 'Official Governing Council calendar; schedule metadata and original link only.',
+      policy:
+        'Official Governing Council calendar; schedule metadata and original link only.',
       enabled: true,
       parse: parseEcbSchedule,
     },
@@ -467,7 +685,8 @@ export function sourceRegistry(env = process.env) {
       interval: 21_600,
       parserVersion: 'kostat-calendar-v1',
       allowedFields: ['release_date', 'release_time', 'release_title'],
-      policy: 'Official press-release schedule; tracked macro titles and times only.',
+      policy:
+        'Official press-release schedule; tracked macro titles and times only.',
       enabled: true,
       parse: parseKostatSchedule,
     },
@@ -478,7 +697,8 @@ export function sourceRegistry(env = process.env) {
       kind: 'economic-calendar',
       adapter: 'nbs-calendar',
       url: nbsCalendarUrl,
-      publicUrl: 'https://www.stats.gov.cn/english/PressRelease/ReleaseCalendar/',
+      publicUrl:
+        'https://www.stats.gov.cn/english/PressRelease/ReleaseCalendar/',
       method: '공식 HTML',
       interval: 21_600,
       parserVersion: 'nbs-calendar-v1',
@@ -499,25 +719,10 @@ export function sourceRegistry(env = process.env) {
       interval: 21_600,
       parserVersion: 'boj-calendar-v1',
       allowedFields: ['meeting_date', 'release_schedule'],
-      policy: 'Official Monetary Policy Meeting schedule; dates and original link only.',
+      policy:
+        'Official Monetary Policy Meeting schedule; dates and original link only.',
       enabled: true,
       parse: parseBojSchedule,
-    },
-    {
-      id: 'bls-release-calendar',
-      name: '미국 BLS CPI·고용 발표 일정',
-      owner: 'U.S. Bureau of Labor Statistics',
-      kind: 'economic-calendar',
-      adapter: 'bls-calendar',
-      url: 'https://www.bls.gov/schedule/',
-      method: '공식 HTML',
-      interval: 21_600,
-      parserVersion: 'bls-calendar-v1',
-      allowedFields: ['release_date', 'release_time', 'release_title'],
-      policy: 'Official schedule; automated access is currently denied by source policy.',
-      enabled: false,
-      missingReason: 'BLS가 현재 자동 수집 요청을 차단하여 공식 일정 링크만 제공합니다.',
-      parse: () => ({ items: [], events: [], metrics: [] }),
     },
     {
       id: 'opendart-disclosures',
@@ -561,7 +766,8 @@ export function sourceRegistry(env = process.env) {
       allowedFields: ['date', 'index_name', 'close', 'change', 'market_cap'],
       policy: 'Official KRX API; approved endpoint and key required.',
       enabled: Boolean(krxKey && krxEndpoint),
-      missingReason: krxKey && krxEndpoint ? null : 'KRX_AUTH_KEY와 KRX_ENDPOINT 필요',
+      missingReason:
+        krxKey && krxEndpoint ? null : 'KRX_AUTH_KEY와 KRX_ENDPOINT 필요',
       headers: krxKey ? { AUTH_KEY: krxKey } : {},
       parse: parseKrxIndex,
     },
@@ -569,5 +775,8 @@ export function sourceRegistry(env = process.env) {
 }
 
 export function safeSourceUrl(source) {
-  return source.publicUrl ?? source.url.replace(/([?&]crtfc_key=)[^&]+/i, '$1[redacted]');
+  return (
+    source.publicUrl ??
+    source.url.replace(/([?&]crtfc_key=)[^&]+/i, '$1[redacted]')
+  );
 }

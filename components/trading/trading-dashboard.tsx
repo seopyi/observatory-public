@@ -28,6 +28,12 @@ import { ExecutionStatus } from './execution-status';
 import { RiskEnginePanel, latestSizing } from './risk-engine-panel';
 import { HoldingsPanel } from './holdings-panel';
 import { AccountSwitcher } from './account-switcher';
+import { WeeklyReviewPanel } from './weekly-review';
+import { TradingNavigation } from './trading-navigation';
+import {
+  EventIntelligencePanel,
+  EventDetails,
+} from './event-intelligence-panel';
 
 const money = (value: number, currency: 'KRW' | 'USD') =>
   new Intl.NumberFormat('ko-KR', {
@@ -524,7 +530,7 @@ export function TradingDashboard() {
     const timer = window.setTimeout(() => setCheckedAt(Date.now()), remaining);
     return () => window.clearTimeout(timer);
   }, [data?.marketData?.checkedAt]);
-  const act = async (action: string, detail: Record<string, string> = {}) => {
+  const act = async (action: string, detail: Record<string, unknown> = {}) => {
     if (actionPending.current) return;
     actionPending.current = true;
     cancelPoll.current();
@@ -558,6 +564,9 @@ export function TradingDashboard() {
             stop: '자동 실행을 중단했습니다. 보유 내역은 유지됩니다.',
             configure: '운용 설정을 저장했습니다.',
             review: '추천 판단을 기록했습니다. 새 시세에서 다시 검증합니다.',
+            strategy_propose: '전략 후보를 등록하고 독립 검증을 시작했습니다.',
+            strategy_cancel: '후보 검증을 취소했습니다. 기록은 보존됩니다.',
+            strategy_apply: '검증된 변경을 모의계좌에 적용했습니다.',
             broker_baseline:
               '비어 있는 KIS 모의계좌의 대사 기준점을 승인했습니다.',
             broker_release_kill_switch:
@@ -727,7 +736,7 @@ export function TradingDashboard() {
           </span>
           <div>
             <div className="trading-eyebrow">OBSERVATORY / PAPER TRADING</div>
-            <h1>자동매매 실험실</h1>
+            <h1>전략·설정</h1>
           </div>
         </div>
         <div className="trading-header-links">
@@ -742,6 +751,7 @@ export function TradingDashboard() {
           </a>
         </div>
       </header>
+      <TradingNavigation active="research" />
       <section className="trading-control">
         <div>
           <span className="trading-tag">실제 시장 데이터 · 모의 자금</span>
@@ -925,7 +935,11 @@ export function TradingDashboard() {
                     {account.baselineAt
                       ? account.reconciliationStatus === 'matched'
                         ? '대사 일치'
-                        : '대사 확인 필요'
+                        : account.reconciliationStatus === 'operational'
+                          ? '거래 대사 확인 · 비용 확인 중'
+                          : account.reconciliationStatus === 'checking'
+                            ? '금액 재확인 · 주문 잠시 대기'
+                            : '대사 확인 필요'
                       : account.cleanForBaseline && account.observationFresh
                         ? '기준점 승인 필요'
                         : !account.observationFresh
@@ -988,7 +1002,8 @@ export function TradingDashboard() {
                     data.brokerPaperSafety!.accounts.length > 0 &&
                     data.brokerPaperSafety!.accounts.every(
                       (candidate) =>
-                        candidate.reconciliationStatus === 'matched' &&
+                        (candidate.reconciliationStatus === 'matched' ||
+                          candidate.reconciliationTradingReady === true) &&
                         candidate.observationFresh &&
                         candidate.unknownOrders === 0,
                     );
@@ -997,7 +1012,8 @@ export function TradingDashboard() {
                       ? data.brokerPaperSafety!.readiness.brokerConnected &&
                         data.brokerPaperSafety!.readiness.approvedMarketData &&
                         data.brokerPaperSafety!.readiness.accountReadReady &&
-                        account?.reconciliationStatus === 'matched' &&
+                        (account?.reconciliationStatus === 'matched' ||
+                          account?.reconciliationTradingReady === true) &&
                         account.observationFresh &&
                         account.unknownOrders === 0
                       : ['system', 'strategy'].includes(item.scope)
@@ -1291,6 +1307,8 @@ export function TradingDashboard() {
       <TradingCharts data={data} />
       <UniversePanel data={data} />
       <ResearchPanels data={data} />
+      <EventIntelligencePanel data={data} />
+      <WeeklyReviewPanel data={data} busy={busy} onAction={act} />
       <section className="trading-panel trading-recommendations-panel">
         <div className="trading-panel-heading">
           <div>
@@ -1455,7 +1473,7 @@ export function TradingDashboard() {
                       : trade.status === 'open'
                         ? `${trade.quantity}주 가상 체결 · 결과 추적 중`
                         : trade.status === 'closed'
-                          ? `${trade.outcome?.exitKind ?? '종료'} · ${trade.outcome?.r?.toFixed(2) ?? '—'}R`
+                          ? `${trade.outcome?.exitKind ?? '종료'} · ${trade.outcome?.r?.toFixed(2) ?? '—'}R${trade.outcome?.intrabarAmbiguous ? ' · 분봉 내 순서 불명, 손절 우선 계산' : ''}`
                           : trade.status === 'ambiguous'
                             ? '분봉 내 순서 불명 · 통계 제외'
                             : (trade.closeReason ?? '진입 취소')}
@@ -1562,13 +1580,25 @@ export function TradingDashboard() {
               {recommendation.outcome && (
                 <p className="trading-muted">
                   사후 추적:{' '}
-                  {recommendation.outcome.status === 'open'
-                    ? `${recommendation.outcome.observedBars ?? 0}개 분봉 관찰 중`
-                    : recommendation.outcome.status === 'ambiguous'
-                      ? '같은 분봉에서 손절·목표가 함께 닿아 통계 제외'
-                      : `${recommendation.outcome.exitKind ?? '종료'} · ${
-                          recommendation.outcome.r?.toFixed(2) ?? '—'
-                        }R`}
+                  {recommendation.outcome.status === 'awaiting_entry'
+                    ? '새 완성 분봉 확인 후 관측 가격 체결 대기'
+                    : recommendation.outcome.status === 'unfilled'
+                      ? '다음 분봉에서 신호가 유지되지 않아 미체결 · 통계 제외'
+                      : recommendation.outcome.status === 'open'
+                        ? `${recommendation.outcome.observedBars ?? 0}개 분봉 관찰 중`
+                        : recommendation.outcome.status === 'ambiguous'
+                          ? '같은 분봉에서 손절·목표가 함께 닿아 통계 제외'
+                          : `${recommendation.outcome.exitKind ?? '종료'} · ${
+                              recommendation.outcome.r?.toFixed(2) ?? '—'
+                            }R${
+                              recommendation.outcome.intrabarAmbiguous
+                                ? ' · 분봉 내 순서 불명, 손절 우선 계산'
+                                : ''
+                            }${
+                              recommendation.outcome.excessReturn != null
+                                ? ` · 지수 대비 ${(recommendation.outcome.excessReturn * 100).toFixed(2)}%p`
+                                : ''
+                            }`}
                 </p>
               )}
               <details className="trading-evidence">
@@ -1824,6 +1854,7 @@ export function TradingDashboard() {
                     </p>
                   </details>
                 )}
+                <EventDetails intelligence={instrument.eventIntelligence} />
                 {instrument.eventRisk && (
                   <details className="trading-evidence">
                     <summary>
@@ -1875,8 +1906,8 @@ export function TradingDashboard() {
                       </>
                     )}
                     <p>
-                      공식 OpenDART만 하드 차단 · 신뢰 언론 보도는 자동매매를
-                      멈추고 검토로 전환 · 미검증 뉴스{' '}
+                      공식 OpenDART·SEC 중대 공시 하드 차단 · 신뢰 언론 보도는
+                      자동매매를 멈추고 검토로 전환 · 미검증 뉴스{' '}
                       {instrument.eventRisk.unverifiedNewsCount}건과
                       시각·만료·중복 제외{' '}
                       {instrument.eventRisk.ignoredNewsCount ?? 0}건은 참고 전용
@@ -2163,10 +2194,10 @@ export function TradingDashboard() {
             </div>
             <div className="trading-live-news">
               <p className="trading-source-note">
-                공식 OpenDART의 중대 공시만 진입 차단에 사용합니다. 최근 신뢰
-                언론의 관련 보도는 자동매매를 멈추고 직접 검토로 전환하지만, 그
-                밖의 뉴스·실적 예상치·긍정 기사·LLM 해석은 매수 점수나 주문
-                근거로 사용하지 않습니다.
+                DART·SEC 중대 공시와 주요 발표 전후에는 신규 매수를 보류합니다.
+                관련 보도는 내용 검토로 전환하며, 공식 수치·발표 전 확보한
+                예상치·가격 반응은 독립 모의 비교에서 검증합니다. AI가 추출한
+                후보는 원문 확인 후 별도로 등록해야 합니다.
               </p>
               {data?.collector.items.slice(0, 4).map((item) => (
                 <article key={item.id}>

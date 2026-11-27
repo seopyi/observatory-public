@@ -10,7 +10,7 @@ const route = {
   route: 'REVIEW',
   score: 78,
   scoreMeaning: '자동매매 적합도이며 예상 승률이 아닙니다.',
-  policyVersion: 'hybrid-shadow-v3',
+  policyVersion: 'hybrid-shadow-v6',
   strategyId: 'breakout',
   evaluatedAt: new Date(at).toISOString(),
   expiresAt: new Date(at + 300_000).toISOString(),
@@ -76,7 +76,10 @@ test('the cohort starts before a signal and only the next full market month qual
   assert.equal(recommendations(state).length, 0);
   const octoberAt = Date.parse('2026-10-01T01:00:00.000Z');
   const october = {
-    ...instrument(octoberAt),
+    ...instrument(octoberAt, {
+      ...route,
+      expiresAt: new Date(octoberAt + 300_000).toISOString(),
+    }),
     sessionDate: '2026-10-01',
   };
   syncRecommendations(state, [october], octoberAt);
@@ -204,4 +207,126 @@ test('approval fails closed when a completed minute bar is missing', () => {
       ),
     /1분봉/,
   );
+});
+
+test('a new recommendation waits for the next minute instead of filling on its signal', () => {
+  const state = { id: 'market', recommendations: [] };
+  syncRecommendations(
+    state,
+    [
+      {
+        ...instrument(at, {
+          ...route,
+          plan: { ...route.plan, initialRisk: 5 },
+        }),
+        benchmark: '^KQ11',
+      },
+    ],
+    at,
+  );
+  const outcome = recommendations(state)[0].outcome;
+  assert.equal(outcome.status, 'awaiting_entry');
+  assert.equal(outcome.plan, null);
+  assert.equal(outcome.intendedPlan.entryPrice, 100);
+  assert.equal(outcome.entryDeadline, route.expiresAt);
+  assert.equal(outcome.benchmarkSymbol, '^KQ11');
+});
+
+test('rows that count toward promotion are never trimmed from the ledger', () => {
+  const eligible = (index) => ({
+    id: `eligible-${index}`,
+    signalKey: `eligible-${index}`,
+    status: 'expired',
+    evaluation: {
+      policyVersion: 'hybrid-forward-v6',
+      fullWindowEligible: true,
+    },
+    outcome: { status: 'closed', r: 1 },
+  });
+  const history = (index) => ({
+    id: `old-${index}`,
+    signalKey: `old-${index}`,
+    status: 'expired',
+    evaluation: {
+      policyVersion: 'hybrid-forward-v3',
+      fullWindowEligible: true,
+    },
+    outcome: { status: 'closed', r: 1 },
+  });
+  const state = {
+    id: 'market',
+    hybridExperiment: {
+      recommendations: [
+        ...Array.from({ length: 1_500 }, (_, index) => history(index)),
+        ...Array.from({ length: 2_100 }, (_, index) => eligible(index)),
+      ],
+      autoPaperTrades: [],
+      actions: [],
+      audit: [],
+    },
+  };
+  syncRecommendations(state, [], at);
+  const kept = recommendations(state);
+  assert.equal(
+    kept.filter((item) => item.id.startsWith('eligible')).length,
+    2_100,
+  );
+  assert.equal(kept.filter((item) => item.id.startsWith('old')).length, 0);
+});
+
+test('a missing recommendation expiry cannot authorize a review action', () => {
+  const state = { id: 'market', instruments: [instrument()] };
+  syncRecommendations(state, state.instruments, at);
+  const rec = recommendations(state)[0];
+  rec.expiresAt = 'invalid';
+  decideRecommendation(
+    state,
+    {
+      requestId: 'invalid-expiry',
+      recommendationId: rec.id,
+      verdict: 'approve',
+    },
+    at + 1000,
+  );
+  assert.equal(rec.status, 'expired');
+  assert.equal(actions(state).length, 0);
+});
+
+test('approval requires the current route and a completed, internally valid minute', () => {
+  const state = { id: 'market', instruments: [instrument()] };
+  syncRecommendations(state, state.instruments, at);
+  const command = {
+    requestId: 'invalid-approval',
+    recommendationId: recommendations(state)[0].id,
+    verdict: 'approve',
+  };
+  state.instruments = [instrument(at, { ...route, route: 'BLOCK' })];
+  assert.throws(
+    () => decideRecommendation(state, command, at + 1000),
+    /조건이 변경/,
+  );
+  state.instruments = [instrument(at + 60_000)];
+  assert.throws(
+    () => decideRecommendation(state, command, at + 30_000),
+    /최신 시세/,
+  );
+  state.instruments = [instrument(at)];
+  state.instruments[0].intraday.oneMinute[0].high = 80;
+  assert.throws(() => decideRecommendation(state, command, at + 1000), /1분봉/);
+});
+
+test('approval uses the current quote as its anchor and waits for an even newer quote', () => {
+  const state = { id: 'market', instruments: [instrument()] };
+  syncRecommendations(state, state.instruments, at);
+  const rec = recommendations(state)[0];
+  state.instruments = [instrument(at + 60_000)];
+  decideRecommendation(
+    state,
+    { requestId: 'later-anchor', recommendationId: rec.id, verdict: 'approve' },
+    at + 61_000,
+  );
+  syncRecommendations(state, state.instruments, at + 62_000);
+  assert.equal(rec.status, 'approved_pending_revalidation');
+  syncRecommendations(state, [instrument(at + 120_000)], at + 120_000);
+  assert.equal(rec.status, 'approved_shadow');
 });

@@ -59,6 +59,34 @@ CREATE INDEX IF NOT EXISTS intelligence_items_published_idx
 CREATE INDEX IF NOT EXISTS intelligence_items_source_idx
   ON intelligence_items (source_id, last_seen_at DESC);
 
+-- Point-in-time event facts and company-confirmed announcement schedules.
+-- Immutable content versions retain first receipt; corrected inputs append.
+CREATE TABLE IF NOT EXISTS market_event_evidence (
+  id CHAR(64) PRIMARY KEY,
+  symbol TEXT NOT NULL,
+  event_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('facts','schedule')),
+  payload JSONB NOT NULL,
+  known_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS market_event_evidence_symbol_idx
+  ON market_event_evidence (symbol, known_at DESC);
+CREATE TABLE IF NOT EXISTS market_event_coverage (
+  symbol TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  checked_at TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY (symbol, source_id)
+);
+CREATE TABLE IF NOT EXISTS market_event_extractions (
+  item_id TEXT PRIMARY KEY,
+  status TEXT NOT NULL,
+  document_hash TEXT,
+  checked_at TIMESTAMPTZ NOT NULL
+);
+ALTER TABLE market_event_extractions ADD COLUMN IF NOT EXISTS proposals JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE market_event_extractions ADD COLUMN IF NOT EXISTS parser_version TEXT NOT NULL DEFAULT 'dart-facts-v1';
+
 CREATE TABLE IF NOT EXISTS intelligence_events (
   fingerprint CHAR(64) PRIMARY KEY,
   source_id TEXT NOT NULL REFERENCES intelligence_sources(source_id) ON DELETE CASCADE,
@@ -134,6 +162,65 @@ CREATE TABLE IF NOT EXISTS paper_trading_sessions (
   payload JSONB NOT NULL,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+-- Broker writes must not recompress the research ledgers on every account poll.
+-- The embedded book is a market-frame snapshot; broker_payload is authoritative.
+ALTER TABLE paper_trading_sessions ADD COLUMN IF NOT EXISTS broker_payload jsonb;
+ALTER TABLE paper_trading_sessions ADD COLUMN IF NOT EXISTS broker_context jsonb;
+ALTER TABLE paper_trading_sessions ADD COLUMN IF NOT EXISTS broker_revision bigint NOT NULL DEFAULT 0;
+ALTER TABLE paper_trading_sessions ADD COLUMN IF NOT EXISTS market_revision bigint NOT NULL DEFAULT 0;
+-- Cache the small embedded snapshots separately. Dereferencing OLD.payload
+-- repeatedly expands its entire toasted research ledger inside an UPDATE.
+ALTER TABLE paper_trading_sessions ADD COLUMN IF NOT EXISTS market_payload_projection jsonb;
+CREATE OR REPLACE FUNCTION project_paper_trading_payload(doc jsonb, revision bigint)
+RETURNS jsonb AS $$
+  SELECT jsonb_build_object('revision',revision)
+    || CASE WHEN doc ? 'brokerPaper' THEN jsonb_build_object('brokerPaper',doc->'brokerPaper') ELSE '{}'::jsonb END
+    || CASE WHEN doc ? 'hybridExperiment' THEN jsonb_build_object('hybridExperiment',doc->'hybridExperiment') ELSE '{}'::jsonb END;
+$$ LANGUAGE sql IMMUTABLE STRICT;
+CREATE OR REPLACE FUNCTION sync_paper_trading_payload() RETURNS trigger AS $$
+DECLARE
+  old_projection jsonb;
+  new_projection jsonb;
+BEGIN
+  NEW.market_revision := CASE WHEN TG_OP='UPDATE' THEN OLD.market_revision+1 ELSE 0 END;
+  IF NEW.id='market-v1' THEN
+    IF TG_OP='UPDATE' THEN
+      -- An older writer/trigger may have advanced the payload without updating
+      -- this cache. Fall back once rather than trusting a stale projection.
+      IF OLD.market_payload_projection->'revision' IS NOT DISTINCT FROM to_jsonb(OLD.market_revision) THEN
+        old_projection := OLD.market_payload_projection;
+      ELSE
+        old_projection := project_paper_trading_payload(OLD.payload,OLD.market_revision);
+      END IF;
+    END IF;
+    new_projection := project_paper_trading_payload(NEW.payload,NEW.market_revision);
+    IF TG_OP='INSERT' THEN
+      NEW.broker_payload := new_projection->'brokerPaper';
+    ELSIF new_projection->'brokerPaper' IS DISTINCT FROM old_projection->'brokerPaper' THEN
+      NEW.broker_payload := new_projection->'brokerPaper';
+    ELSE
+      NEW.broker_payload := COALESCE(NEW.broker_payload,new_projection->'brokerPaper');
+    END IF;
+    NEW.broker_context := jsonb_build_object(
+      'id',NEW.payload->'id','status',NEW.payload->'status','config',NEW.payload->'config',
+      'instruments',NEW.payload->'instruments','benchmarks',NEW.payload->'benchmarks',
+      'hybridExperiment',CASE WHEN TG_OP='UPDATE' AND OLD.broker_context IS NOT NULL
+        AND new_projection->'hybridExperiment' IS NOT DISTINCT FROM old_projection->'hybridExperiment'
+        THEN OLD.broker_context->'hybridExperiment' ELSE new_projection->'hybridExperiment' END);
+    NEW.broker_revision := CASE WHEN TG_OP='UPDATE' THEN OLD.broker_revision+1 ELSE 0 END;
+    NEW.market_payload_projection := new_projection;
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS paper_trading_payload_revision ON paper_trading_sessions;
+CREATE TRIGGER paper_trading_payload_revision BEFORE INSERT OR UPDATE OF payload ON paper_trading_sessions
+FOR EACH ROW EXECUTE FUNCTION sync_paper_trading_payload();
+-- This changes only the cache column: payload, authoritative broker fields,
+-- revisions, timestamps and all historical records remain untouched.
+UPDATE paper_trading_sessions
+SET market_payload_projection=project_paper_trading_payload(payload,market_revision)
+WHERE id='market-v1' AND market_payload_projection->'revision' IS DISTINCT FROM to_jsonb(market_revision);
 CREATE TABLE IF NOT EXISTS paper_trading_orders (
   id TEXT PRIMARY KEY,
   session_id TEXT NOT NULL REFERENCES paper_trading_sessions(id),
@@ -326,4 +413,94 @@ CREATE TABLE IF NOT EXISTS research_daily_prices (
   adjusted_close DOUBLE PRECISION NOT NULL,
   fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY (symbol, session_date)
+);
+
+-- Public provider observations remain distinct from accepted, comparable facts.
+-- Every poll freezes its receipt time, including a provider withdrawing a date.
+CREATE TABLE IF NOT EXISTS market_earnings_observations (
+  id TEXT PRIMARY KEY,
+  source_id TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('schedule','forecast')),
+  payload JSONB NOT NULL,
+  known_at TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS market_earnings_observations_lookup
+  ON market_earnings_observations (symbol,source_id,kind,known_at DESC);
+CREATE TABLE IF NOT EXISTS market_financial_reports (
+  id TEXT PRIMARY KEY,
+  symbol TEXT NOT NULL,
+  filing_id TEXT NOT NULL,
+  period_end DATE NOT NULL,
+  payload JSONB NOT NULL,
+  known_at TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS market_financial_reports_lookup ON market_financial_reports(symbol,period_end DESC,known_at DESC);
+CREATE TABLE IF NOT EXISTS market_financial_coverage (
+  symbol TEXT PRIMARY KEY,
+  status TEXT NOT NULL,
+  reason TEXT,
+  checked_at TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE IF NOT EXISTS broker_position_decisions (
+  id TEXT PRIMARY KEY,
+  horizon TEXT NOT NULL,
+  policy_version TEXT NOT NULL,
+  session_date DATE NOT NULL,
+  payload JSONB NOT NULL,
+  known_at TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS broker_position_decisions_lookup ON broker_position_decisions(session_date,horizon,policy_version);
+CREATE TABLE IF NOT EXISTS broker_position_studies (
+  id TEXT PRIMARY KEY,
+  payload JSONB NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS market_earnings_coverage (
+  source_id TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  status TEXT NOT NULL,
+  reason TEXT,
+  checked_at TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY (source_id,symbol,kind)
+);
+-- Paired intraday research survives JSON/UI retention and process restarts.
+CREATE TABLE IF NOT EXISTS intraday_observations (
+  id text PRIMARY KEY,
+  policy_version text NOT NULL,
+  configuration_key text NOT NULL,
+  symbol text NOT NULL,
+  session_date date NOT NULL,
+  payload jsonb NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS intraday_observations_cohort ON intraday_observations(configuration_key,session_date);
+CREATE TABLE IF NOT EXISTS intraday_market_bars (
+  symbol text NOT NULL,
+  bar_at timestamptz NOT NULL,
+  payload jsonb NOT NULL,
+  PRIMARY KEY(symbol,bar_at)
+);
+CREATE TABLE IF NOT EXISTS intraday_runtime (
+  id text PRIMARY KEY,
+  payload jsonb NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT NOW()
+);
+
+-- Durable broker evidence and per-session reviews, independent of UI retention.
+CREATE TABLE IF NOT EXISTS intraday_broker_trades (
+  id text PRIMARY KEY, strategy_id text NOT NULL, policy_version text NOT NULL,
+  configuration_key text NOT NULL, session_date date, currency text NOT NULL,
+  payload jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS intraday_broker_trades_session ON intraday_broker_trades(session_date,strategy_id);
+CREATE TABLE IF NOT EXISTS intraday_broker_decisions (
+  id text PRIMARY KEY, strategy_id text NOT NULL, policy_version text NOT NULL,
+  configuration_key text NOT NULL, session_date date, currency text NOT NULL,
+  payload jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS intraday_broker_decisions_session ON intraday_broker_decisions(session_date,strategy_id);
+CREATE TABLE IF NOT EXISTS intraday_strategy_reviews (
+  id text PRIMARY KEY, payload jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT NOW()
 );

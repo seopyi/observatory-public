@@ -1,4 +1,5 @@
 import { ensureHybridLedger } from './hybrid-ledger.mjs';
+import { completedMinute, validRiskPlan } from './forward-fill.mjs';
 import {
   FORWARD_VALIDATION_POLICY,
   calendarWindow,
@@ -69,7 +70,8 @@ export function syncRecommendations(state, instruments, now = Date.now()) {
     if (!ACTIVE.has(recommendation.status)) continue;
     const instrument = current.get(recommendation.symbol);
     const route = instrument?.assessment?.decisionRoute;
-    if (Date.parse(recommendation.expiresAt) <= now) {
+    const expiresAt = Date.parse(recommendation.expiresAt ?? '');
+    if (!Number.isFinite(expiresAt) || expiresAt <= now) {
       recommendation.status = 'expired';
       recommendation.closedAt = new Date(now).toISOString();
       recommendation.closeReason = '추천 유효시간이 지났습니다.';
@@ -78,6 +80,7 @@ export function syncRecommendations(state, instruments, now = Date.now()) {
     if (
       !instrument ||
       route?.route !== 'REVIEW' ||
+      !(Date.parse(route.expiresAt ?? '') > now) ||
       route.strategyId !== recommendation.strategyId ||
       route.policyVersion !== recommendation.policyVersion ||
       routeConfigurationKey(state, route) !==
@@ -93,6 +96,9 @@ export function syncRecommendations(state, instruments, now = Date.now()) {
     recommendation.latestScore = route.score;
     if (
       recommendation.status === 'approved_pending_revalidation' &&
+      Number.isFinite(instrument.price) &&
+      instrument.price > 0 &&
+      Date.parse(instrument.at ?? '') <= now &&
       Date.parse(instrument.at ?? '') >
         Date.parse(recommendation.approvedMarketAt ?? '')
     ) {
@@ -110,7 +116,8 @@ export function syncRecommendations(state, instruments, now = Date.now()) {
   );
   for (const instrument of instruments) {
     const route = instrument.assessment?.decisionRoute;
-    if (route?.route !== 'REVIEW') continue;
+    if (route?.route !== 'REVIEW' || !(Date.parse(route.expiresAt ?? '') > now))
+      continue;
     const key = signalKey(state, instrument, route);
     if (knownSignals.has(key)) continue;
     knownSignals.add(key);
@@ -151,13 +158,16 @@ export function syncRecommendations(state, instruments, now = Date.now()) {
       marketAt: instrument.at,
       price: instrument.price,
       plan: route.plan,
-      outcome: route.plan?.initialRisk
+      // The counterfactual enters at the next minute's open, as the automated
+      // ledger does, not at the quote that produced the signal.
+      outcome: validRiskPlan(route.plan)
         ? {
-            status: 'open',
-            plan: route.plan,
-            maxHoldingAt: new Date(
-              now + (state.config?.maxHoldingDays ?? 10) * 86_400_000,
-            ).toISOString(),
+            status: 'awaiting_entry',
+            intendedPlan: route.plan,
+            plan: null,
+            entryDeadline: route.expiresAt,
+            maxHoldingDays: state.config?.maxHoldingDays ?? 10,
+            benchmarkSymbol: instrument.benchmark ?? null,
             lastBarAt: null,
             maxFavorableR: 0,
             maxAdverseR: 0,
@@ -169,8 +179,14 @@ export function syncRecommendations(state, instruments, now = Date.now()) {
       shadow: true,
     });
   }
+  // Promotion is computed from this ledger, so a row that can count toward it
+  // is never trimmed; only history outside the current forward policy is.
   const indispensable = ledger.recommendations.filter(
-    (item) => ACTIVE.has(item.status) || item.outcome?.status === 'open',
+    (item) =>
+      ACTIVE.has(item.status) ||
+      ['open', 'awaiting_entry'].includes(item.outcome?.status) ||
+      (item.evaluation?.policyVersion === FORWARD_VALIDATION_POLICY &&
+        item.evaluation?.fullWindowEligible === true),
   );
   const retainedIds = new Set(indispensable.map((item) => item.id));
   const history = ledger.recommendations.filter(
@@ -195,7 +211,8 @@ export function decideRecommendation(state, command, now = Date.now()) {
   if (!recommendation) throw new Error('추천 기록을 찾을 수 없습니다.');
   if (!['pending', 'held'].includes(recommendation.status))
     throw new Error('이미 종료됐거나 처리된 추천입니다.');
-  if (Date.parse(recommendation.expiresAt) <= now) {
+  const expiresAt = Date.parse(recommendation.expiresAt ?? '');
+  if (!Number.isFinite(expiresAt) || expiresAt <= now) {
     recommendation.status = 'expired';
     recommendation.closedAt = new Date(now).toISOString();
     recommendation.closeReason =
@@ -206,12 +223,29 @@ export function decideRecommendation(state, command, now = Date.now()) {
     const instrument = (state.instruments ?? []).find(
       (item) => item.symbol === recommendation.symbol,
     );
+    const route = instrument?.assessment?.decisionRoute;
+    if (
+      route?.route !== 'REVIEW' ||
+      !(Date.parse(route.expiresAt ?? '') > now) ||
+      route.strategyId !== recommendation.strategyId ||
+      route.policyVersion !== recommendation.policyVersion ||
+      routeConfigurationKey(state, route) !==
+        recommendation.evaluation?.configurationKey
+    )
+      throw new Error('전략 또는 진입 조건이 변경돼 승인할 수 없습니다.');
+    const marketAt = Date.parse(instrument.at ?? '');
+    if (
+      !Number.isFinite(marketAt) ||
+      marketAt > now ||
+      now - marketAt > 5 * 60_000
+    )
+      throw new Error('추천을 승인할 최신 시세가 없습니다.');
     const latestMinute = instrument?.intraday?.oneMinute?.at(-1);
     const minuteAt = Date.parse(latestMinute?.at ?? '');
     if (
       !Number.isFinite(minuteAt) ||
       now - minuteAt > 5 * 60_000 ||
-      minuteAt > now
+      !completedMinute(latestMinute, now)
     )
       throw new Error('5분 이내의 완성된 1분봉이 없어 승인할 수 없습니다.');
   }
@@ -227,7 +261,9 @@ export function decideRecommendation(state, command, now = Date.now()) {
   recommendation.userVerdict = command.verdict;
   recommendation.note = command.note ?? null;
   if (command.verdict === 'approve') {
-    recommendation.approvedMarketAt = recommendation.marketAt;
+    recommendation.approvedMarketAt = state.instruments.find(
+      (item) => item.symbol === recommendation.symbol,
+    ).at;
     recommendation.closeReason =
       '승인 의도를 기록했습니다. 다음 새 시세에서 조건을 다시 확인합니다.';
   } else if (command.verdict === 'reject') {

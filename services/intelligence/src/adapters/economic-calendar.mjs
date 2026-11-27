@@ -90,6 +90,26 @@ function event(sourceId, values) {
   };
 }
 
+export function parseBlsSchedule(body, context = {}) {
+  const sourceId = context.sourceId ?? 'bls-release-calendar';
+  const unfolded = String(body).replace(/\r?\n[ \t]/g, '');
+  const events = [];
+  for (const block of unfolded.split('BEGIN:VEVENT').slice(1)) {
+    const title = block.match(/(?:^|\n)SUMMARY:(.+)/)?.[1]?.trim();
+    const date = block.match(/DTSTART(?:;TZID=(?:US-Eastern|America\/New_York))?:(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z)?/);
+    if (!title || !date || !/^(Employment Situation|Consumer Price Index|Producer Price Index|Employment Cost Index|Job Openings and Labor Turnover Survey)$/.test(title)) continue;
+    const values = { year: +date[1], month: +date[2], day: +date[3], hour: +date[4], minute: +date[5] };
+    const startsAt = date[7] ? new Date(Date.UTC(values.year, values.month - 1, values.day, values.hour, values.minute)).toISOString()
+      : zonedIso(values, 'America/New_York');
+    events.push(event(sourceId, { title, startsAt, countryCode: 'US', countryLabel: '미국',
+      importance: 3, category: /Price/.test(title) ? '물가' : '고용', timeCertainty: 'official',
+      indicatorKey: title === 'Employment Situation' ? 'macro_us_payroll_change' : title === 'Consumer Price Index' ? 'macro_us_cpi_yoy' : null,
+      url: 'https://www.bls.gov/schedule/news_release/', timeLabel: `${date[4]}:${date[5]} ET` }));
+  }
+  if (!events.length) throw new Error('BLS calendar contained no supported release times');
+  return { items: [], events, metrics: [] };
+}
+
 function parseEnglishMonthDate(value, year) {
   const match = clean(value).match(/^([A-Za-z]+)\s+(\d{1,2})/);
   if (!match) return null;

@@ -1,4 +1,12 @@
+import {
+  benchmarkLevelAt,
+  completedMinute,
+  entryObservation,
+  planFromMarketPrice,
+  validRiskPlan,
+} from './forward-fill.mjs';
 import { ensureHybridLedger, readHybridLedger } from './hybrid-ledger.mjs';
+import { eventEntryAllowedNow } from './event-intelligence.mjs';
 import {
   DECISION_POLICY_VERSION,
   FORWARD_PROMOTION_CRITERIA,
@@ -106,21 +114,26 @@ function clusteredMeanInterval95(values, clusterKeys) {
   );
   const count = clusters.size;
   if (values.length < 2 || count < 2)
-    return { low: null, high: null, clusters: count };
+    return { low: null, high: null, lowT3: null, clusters: count };
   const variance =
     ((count / (count - 1)) *
       [...clusters.values()].reduce((sum, value) => sum + value * value, 0)) /
     (values.length * values.length);
-  const margin = tCritical95(count - 1) * Math.sqrt(variance);
+  const standardError = Math.sqrt(variance);
+  const margin = tCritical95(count - 1) * standardError;
   return {
     low: average - margin,
     high: average + margin,
+    // Zero at this bound is t = 3.0 on the clustered standard error.
+    lowT3: average - 3 * standardError,
     clusters: count,
   };
 }
 
 const entrySession = (item, index) =>
-  item.sessionDate ??
+  (item.outcome?.filledAt
+    ? calendarDate(item.outcome.filledAt, tradingTimeZone(item.market))
+    : item.sessionDate) ??
   calendarDate(item.marketAt ?? item.createdAt, tradingTimeZone(item.market)) ??
   `row-${index}`;
 
@@ -144,7 +157,7 @@ function sessionWindow(instrument, date) {
  * so it stays unknown and out of the statistics.
  */
 function startCoverage(row, instrument) {
-  const from = Date.parse(row.marketAt ?? '');
+  const from = Date.parse(row.outcome.filledAt ?? row.marketAt ?? '');
   if (row.outcome.lastBarAt || row.outcome.observedBars > 0 || !finite(from))
     return { status: 'unknown', gaps: [] };
   const timeZone =
@@ -276,38 +289,151 @@ function coverageStatus(coverage) {
 const coverageTrusted = (item) =>
   ['complete', 'verified'].includes(item.outcome?.coverage?.status);
 
-function netR(plan, marketExitPrice, costMultiple = 1) {
-  if (!(plan?.initialRisk > 0 && marketExitPrice > 0)) return null;
+export function netR(plan, marketExitPrice, costMultiple = 1) {
+  if (!(validRiskPlan(plan) && finite(marketExitPrice) && marketExitPrice > 0))
+    return null;
   const cost = plan.cost ?? {};
+  const slippage = (cost.slippageBps ?? 0) / 10_000;
+  const entryMarketPrice =
+    plan.entryMarketPrice ?? plan.entryPrice / (1 + slippage);
+  // The standard entry already includes slippage. Stress the buy side too,
+  // while keeping the original stop distance as the unit of risk.
+  const entryPrice =
+    costMultiple === 1
+      ? plan.entryPrice
+      : entryMarketPrice * (1 + slippage * costMultiple);
   const exitPrice =
     marketExitPrice * (1 - ((cost.slippageBps ?? 0) * costMultiple) / 10_000);
-  const buyFee = (plan.entryPrice * (cost.feeBps ?? 0) * costMultiple) / 10_000;
+  const buyFee = (entryPrice * (cost.feeBps ?? 0) * costMultiple) / 10_000;
   const sellFee =
     (exitPrice * ((cost.feeBps ?? 0) + (cost.sellTaxBps ?? 0)) * costMultiple) /
     10_000;
-  return (exitPrice - plan.entryPrice - buyFee - sellFee) / plan.initialRisk;
+  return (exitPrice - entryPrice - buyFee - sellFee) / plan.initialRisk;
 }
 
-function close(outcome, kind, marketPrice, at) {
+function close(outcome, kind, marketPrice, at, benchmark) {
   outcome.status = 'closed';
   outcome.exitKind = kind;
   outcome.exitMarketPrice = marketPrice;
   outcome.closedAt = at;
   outcome.r = netR(outcome.plan, marketPrice);
+  // What the same money did in the index over the same minutes. The trade's
+  // return is net of every cost; the index is given none, as in round three.
+  const exit = benchmarkLevelAt(benchmark, at);
+  if (outcome.benchmark && exit) {
+    outcome.benchmark.exitLevel = exit.level;
+    outcome.benchmark.exitAt = exit.at;
+  }
+  const entryLevel = outcome.benchmark?.entryLevel;
+  outcome.excessReturn =
+    finite(outcome.r) && entryLevel > 0 && exit
+      ? (outcome.r * outcome.plan.initialRisk) / outcome.plan.entryPrice -
+        (exit.level / entryLevel - 1)
+      : null;
+}
+
+function leaveUnfilled(outcome, reason, now) {
+  outcome.status = 'unfilled';
+  outcome.exitKind = reason;
+  outcome.closedAt = new Date(now).toISOString();
+  outcome.r = null;
+}
+
+/**
+ * A recommendation enters where the automated ledger would: at the observed
+ * price when new completed-minute data revalidates the frozen signal. That
+ * decision cannot be filled retroactively at the minute's earlier open.
+ * Returns true once the outcome is open.
+ */
+function enterAtNextMinute(row, instrument, now, benchmark, configurationKey, entryCheck) {
+  const outcome = row.outcome;
+  const deadline = Date.parse(outcome.entryDeadline ?? '');
+  if (!finite(deadline) || now >= deadline) {
+    leaveUnfilled(outcome, 'no_next_minute', now);
+    return false;
+  }
+  if (!instrument) return false;
+  const observation = entryObservation(row, instrument, now);
+  if (!observation) return false;
+  const route = instrument.assessment?.decisionRoute;
+  if (entryCheck ? !entryCheck(row, instrument) : (
+    !['REVIEW', 'AUTO_PAPER'].includes(route?.route) ||
+    route.strategyId !== row.strategyId ||
+    route.policyVersion !== row.policyVersion ||
+    (route.configurationKey ?? configurationKey) !==
+      row.evaluation?.configurationKey ||
+    instrument.eventRisk?.status === 'blocked' ||
+    !eventEntryAllowedNow(instrument, now)
+  )) {
+    leaveUnfilled(outcome, 'signal_lapsed', now);
+    return false;
+  }
+  const plan = planFromMarketPrice(
+    outcome.intendedPlan,
+    observation.price,
+    row.currency,
+  );
+  const maxHoldingDays = outcome.maxHoldingDays ?? 10;
+  if (!plan || !(finite(maxHoldingDays) && maxHoldingDays > 0)) {
+    leaveUnfilled(outcome, 'no_plan', now);
+    return false;
+  }
+  const entry = benchmarkLevelAt(benchmark, observation.at);
+  outcome.status = 'open';
+  outcome.plan = plan;
+  outcome.filledAt = observation.at;
+  outcome.maxHoldingAt = new Date(
+    Date.parse(observation.at) + maxHoldingDays * 86_400_000,
+  ).toISOString();
+  outcome.benchmark = {
+    symbol: benchmark?.symbol ?? outcome.benchmarkSymbol ?? null,
+    entryLevel: entry?.level ?? null,
+    entryAt: entry?.at ?? null,
+  };
+  return true;
 }
 
 /**
  * Counterfactual shadow outcome for every recommendation, regardless of the
  * user's choice. Completed one-minute bars decide stop/target ordering. If both
- * levels appear inside one bar there is no honest ordering, so the outcome is
- * marked ambiguous and excluded from performance statistics.
+ * levels appear inside one bar there is no honest ordering, so its uncertain
+ * path is recorded and the worse, stop-first result is kept in the statistics.
+ * Dropping those trades would selectively remove volatile losses.
  */
-function updateRows(rows, instruments, now, onTransition = () => {}) {
+export function updateShadowOutcomeRows(
+  rows,
+  instruments,
+  now,
+  benchmarks = [],
+  configurationKey = null,
+  onTransition = () => {},
+  entryCheck = null,
+) {
   const current = new Map(instruments.map((item) => [item.symbol, item]));
+  const indices = new Map(benchmarks.map((item) => [item.symbol, item]));
   for (const recommendation of rows) {
     const outcome = recommendation.outcome;
     if (!outcome) continue;
     const instrument = current.get(recommendation.symbol);
+    const benchmark = indices.get(
+      outcome.benchmark?.symbol ??
+        outcome.benchmarkSymbol ??
+        instrument?.benchmark,
+    );
+    if (
+      outcome.status === 'awaiting_entry' &&
+      !enterAtNextMinute(
+        recommendation,
+        instrument,
+        now,
+        benchmark,
+        configurationKey,
+        entryCheck,
+      )
+    ) {
+      if (outcome.status !== 'awaiting_entry') onTransition(recommendation);
+      continue;
+    }
     if (!instrument) continue;
     // A closed outcome can still owe a coverage check: the daily bar that
     // settles a hole arrives the session after the hole.
@@ -324,9 +450,10 @@ function updateRows(rows, instruments, now, onTransition = () => {}) {
       .filter((bar) => {
         const at = Date.parse(bar.at);
         return (
-          finite(at) &&
+          completedMinute(bar, now) &&
           at > Date.parse(outcome.lastBarAt ?? recommendation.marketAt) &&
-          at > Date.parse(recommendation.marketAt)
+          at > Date.parse(recommendation.marketAt) &&
+          at >= Date.parse(outcome.filledAt ?? recommendation.marketAt)
         );
       })
       .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
@@ -344,11 +471,28 @@ function updateRows(rows, instruments, now, onTransition = () => {}) {
       );
       const stop = bar.low <= outcome.plan.stopPrice;
       const target = bar.high >= outcome.plan.targetPrice;
+      // Intrabar crossings are known only at the minute's end. Comparing the
+      // index at its earlier open would shorten the holding interval.
+      const minuteEndedAt = iso(Date.parse(bar.at) + 60_000);
+      // The open has a known position in the minute. A gap through the stop
+      // exits before a later recovery, even when both levels lie in the range.
+      if (bar.open <= outcome.plan.stopPrice) {
+        close(outcome, 'stop', bar.open, bar.at, benchmark);
+        break;
+      }
+      if (bar.open >= outcome.plan.targetPrice) {
+        close(outcome, 'target', outcome.plan.targetPrice, bar.at, benchmark);
+        break;
+      }
       if (stop && target) {
-        outcome.status = 'ambiguous';
-        outcome.exitKind = 'same_minute_stop_and_target';
-        outcome.closedAt = bar.at;
-        outcome.r = null;
+        outcome.intrabarAmbiguous = true;
+        close(
+          outcome,
+          'stop',
+          outcome.plan.stopPrice,
+          minuteEndedAt,
+          benchmark,
+        );
         break;
       }
       if (stop) {
@@ -356,32 +500,48 @@ function updateRows(rows, instruments, now, onTransition = () => {}) {
           outcome,
           'stop',
           Math.min(outcome.plan.stopPrice, bar.open),
-          bar.at,
+          minuteEndedAt,
+          benchmark,
         );
         break;
       }
       if (target) {
-        close(outcome, 'target', outcome.plan.targetPrice, bar.at);
+        close(
+          outcome,
+          'target',
+          outcome.plan.targetPrice,
+          minuteEndedAt,
+          benchmark,
+        );
         break;
       }
     }
+    const quoteAt = Date.parse(instrument.at ?? '');
     const quoteUsable =
       outcome.status === 'open' &&
       instrument.state === 'ready' &&
+      finite(instrument.price) &&
       instrument.price > 0 &&
-      Date.parse(instrument.at ?? '') > Date.parse(recommendation.marketAt);
+      finite(quoteAt) &&
+      quoteAt <= now &&
+      now - quoteAt <= (instrument.maxAgeSeconds ?? 180) * 1000 &&
+      quoteAt > Date.parse(recommendation.marketAt) &&
+      quoteAt >=
+        Date.parse(
+          outcome.lastBarAt ?? outcome.filledAt ?? recommendation.marketAt,
+        );
     const quoteExit = !quoteUsable
       ? null
       : instrument.eventRisk?.status === 'blocked'
         ? 'event_block'
-        : now >= Date.parse(outcome.maxHoldingAt)
+        : quoteAt >= Date.parse(outcome.maxHoldingAt)
           ? 'max_holding'
           : null;
     if (quoteExit) {
       // The quote that closes the outcome must also close its coverage, or a
       // hole just before it would never be written down.
       advanceCoverage(outcome.coverage, Date.parse(instrument.at), instrument);
-      close(outcome, quoteExit, instrument.price, instrument.at);
+      close(outcome, quoteExit, instrument.price, instrument.at, benchmark);
     }
     verifyCoverage(outcome, instrument);
     outcome.coverage.status = coverageStatus(outcome.coverage);
@@ -395,19 +555,34 @@ export function updateRecommendationOutcomes(
   now = Date.now(),
 ) {
   const ledger = ensureHybridLedger(state);
-  updateRows(ledger.recommendations, instruments, now);
-  updateRows(ledger.autoPaperTrades, instruments, now, (trade) => {
-    trade.status = trade.outcome.status;
-    ledger.audit.unshift({
-      type: 'auto_paper_outcome',
-      tradeId: trade.id,
-      status: trade.outcome.status,
-      exitKind: trade.outcome.exitKind ?? null,
-      r: trade.outcome.r ?? null,
-      at: trade.outcome.closedAt,
-    });
-    ledger.audit = ledger.audit.slice(0, 5_000);
-  });
+  const benchmarks = state.benchmarks ?? [];
+  const configurationKey = strategyConfigurationKey(state.config);
+  updateShadowOutcomeRows(
+    ledger.recommendations,
+    instruments,
+    now,
+    benchmarks,
+    configurationKey,
+  );
+  updateShadowOutcomeRows(
+    ledger.autoPaperTrades,
+    instruments,
+    now,
+    benchmarks,
+    configurationKey,
+    (trade) => {
+      trade.status = trade.outcome.status;
+      ledger.audit.unshift({
+        type: 'auto_paper_outcome',
+        tradeId: trade.id,
+        status: trade.outcome.status,
+        exitKind: trade.outcome.exitKind ?? null,
+        r: trade.outcome.r ?? null,
+        at: trade.outcome.closedAt,
+      });
+      ledger.audit = ledger.audit.slice(0, 5_000);
+    },
+  );
   ledger.updatedAt = new Date(now).toISOString();
 }
 
@@ -439,6 +614,9 @@ const stats = (items) => {
     .map((item) => netR(item.outcome.plan, item.outcome.exitMarketPrice, 2))
     .filter(finite);
   const winRateInterval95 = wilsonInterval(wins.length, values.length);
+  const excess = measured
+    .map((item) => item.outcome.excessReturn)
+    .filter(finite);
   return {
     count: values.length,
     winRate: values.length ? wins.length / values.length : null,
@@ -449,7 +627,10 @@ const stats = (items) => {
       : null,
     averageRLow95: averageRInterval95.low,
     averageRHigh95: averageRInterval95.high,
+    averageRLowT3: averageRInterval95.lowT3,
     entrySessions: averageRInterval95.clusters,
+    benchmarkMeasured: excess.length,
+    averageExcessReturn: mean(excess),
     totalR: values.reduce((sum, value) => sum + value, 0),
     profitFactor: grossLoss > 0 ? grossWin / grossLoss : null,
     profitFactorUnbounded: values.length > 0 && grossLoss === 0 && grossWin > 0,
@@ -553,7 +734,7 @@ function promotionEvidence(
 ) {
   const expectedCohortKey = validationCohortKey(configurationKey, market);
   const expectedTimeZone = tradingTimeZone(market);
-  const forward = rows.filter(
+  const cohort = rows.filter(
     (item) =>
       item.evaluation?.policyVersion === FORWARD_VALIDATION_POLICY &&
       item.evaluation?.decisionPolicyVersion === DECISION_POLICY_VERSION &&
@@ -573,6 +754,28 @@ function promotionEvidence(
         item.evaluation?.marketTimeZone,
       ),
   );
+  // Excluding an unobserved loss or a still-open loser can turn a losing
+  // strategy into an apparent winner. Completed cohorts must account for
+  // every filled outcome before their measured subset may promote anything.
+  const filled = cohort.filter((item) =>
+    ['open', 'closed', 'ambiguous'].includes(item.outcome?.status),
+  );
+  const unmeasuredOutcomes = filled.filter(
+    (item) =>
+      item.outcome.status !== 'closed' ||
+      !coverageTrusted(item) ||
+      !finite(item.outcome.r) ||
+      !validRiskPlan(item.outcome.plan) ||
+      !(
+        finite(item.outcome.exitMarketPrice) && item.outcome.exitMarketPrice > 0
+      ),
+  ).length;
+  const forward = filled.filter(
+    (item) =>
+      item.outcome.status === 'closed' &&
+      coverageTrusted(item) &&
+      finite(item.outcome.r),
+  );
   const result = stats(forward);
   const windows = groupedStats(forward, (item) => item.evaluation.window);
   const positiveWindows = Object.values(windows).filter(
@@ -581,6 +784,10 @@ function promotionEvidence(
   const completedWindows = Object.keys(windows).length;
   const stability = monthlyStability(forward, windows);
   const checks = [
+    {
+      id: 'outcomeIntegrity',
+      passed: filled.length > 0 && unmeasuredOutcomes === 0,
+    },
     {
       id: 'closedTrades',
       passed: result.count >= FORWARD_PROMOTION_CRITERIA.closedTrades,
@@ -595,6 +802,12 @@ function promotionEvidence(
       passed:
         (result.averageRLow95 ?? -Infinity) >
         FORWARD_PROMOTION_CRITERIA.averageRLow95,
+    },
+    {
+      id: 'averageRLowT3',
+      passed:
+        (result.averageRLowT3 ?? -Infinity) >
+        FORWARD_PROMOTION_CRITERIA.averageRLowT3,
     },
     {
       id: 'profitFactor',
@@ -612,6 +825,15 @@ function promotionEvidence(
       passed:
         positiveWindows >= FORWARD_PROMOTION_CRITERIA.positiveCompletedWindows,
     },
+    {
+      id: 'benchmarkExcess',
+      passed:
+        result.count > 0 &&
+        result.benchmarkMeasured >=
+          FORWARD_PROMOTION_CRITERIA.benchmarkCoverage * result.count &&
+        (result.averageExcessReturn ?? -Infinity) >
+          FORWARD_PROMOTION_CRITERIA.averageExcessReturn,
+    },
   ];
   return {
     evidenceKey,
@@ -622,10 +844,15 @@ function promotionEvidence(
     configurationKey,
     locked: true,
     eligible: checks.every((item) => item.passed),
+    allFilledOutcomesMeasured: filled.length > 0 && unmeasuredOutcomes === 0,
+    unmeasuredOutcomes,
     closedTrades: result.count,
     averageR: result.averageR,
     averageRLow95: result.averageRLow95,
+    averageRLowT3: result.averageRLowT3,
     entrySessions: result.entrySessions,
+    benchmarkMeasured: result.benchmarkMeasured,
+    averageExcessReturn: result.averageExcessReturn,
     profitFactor: result.profitFactor,
     profitFactorUnbounded: result.profitFactorUnbounded,
     doubleCostCumulativeR: result.doubleCostTotalR,
@@ -683,7 +910,7 @@ export function summarizeRecommendationOutcomes(
     [...strategyMarkets.values()].map((scope) => [
       scope.evidenceKey,
       promotionEvidence(
-        measured.filter(
+        recommendations.filter(
           (item) =>
             strategyEvidenceKey(item.strategyId, item.market) ===
             scope.evidenceKey,
@@ -698,8 +925,15 @@ export function summarizeRecommendationOutcomes(
     ...stats(measured),
     open: recommendations.filter((item) => item.outcome?.status === 'open')
       .length,
+    awaitingEntry: recommendations.filter(
+      (item) => item.outcome?.status === 'awaiting_entry',
+    ).length,
+    unfilled: recommendations.filter(
+      (item) => item.outcome?.status === 'unfilled',
+    ).length,
     ambiguous: recommendations.filter(
-      (item) => item.outcome?.status === 'ambiguous',
+      (item) =>
+        item.outcome?.status === 'ambiguous' || item.outcome?.intrabarAmbiguous,
     ).length,
     coverageExcluded,
     byVerdict,

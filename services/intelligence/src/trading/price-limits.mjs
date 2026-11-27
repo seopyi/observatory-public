@@ -28,6 +28,24 @@ export function krxTickSize(price) {
   return KRX_TICKS.find(([below]) => price < below)[1];
 }
 
+/** A broker limit derived from the fresh quote, without raising a buy price. */
+export function brokerPaperLimitPrice(quote, side = 'buy') {
+  const price =
+    quote?.executionPolicy === 'intraday-book'
+      ? side === 'sell'
+        ? quote.bid
+        : quote.ask
+      : quote?.price;
+  if (!(Number.isFinite(price) && price > 0)) return null;
+  if (quote.market === 'US') return Math.floor(price * 100 + 1e-9) / 100;
+  if (quote.market !== 'KR') return price;
+  const tick =
+    Number.isSafeInteger(quote.tickSize) && quote.tickSize > 0
+      ? quote.tickSize
+      : krxTickSize(price);
+  return Math.floor(price / tick + 1e-9) * tick;
+}
+
 /**
  * The band for one session, or null when it cannot be trusted. A quote outside
  * the band it was measured against means the reference is wrong (a missing

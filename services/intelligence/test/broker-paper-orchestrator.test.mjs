@@ -35,7 +35,7 @@ const trade = (patch = {}) => ({
   market: '한국',
   sessionDate: '2026-09-27',
   strategyId: 'validated-strategy',
-  policyVersion: 'hybrid-shadow-v3',
+  policyVersion: 'hybrid-shadow-v6',
   configurationKey: 'config-a',
   status: 'open',
   filledAt: new Date(now - 60_000).toISOString(),
@@ -118,6 +118,8 @@ function readyState(row = trade()) {
         exchangeCodes: ['KSC'],
         state: 'ready',
         tradable: true,
+        provider: 'KIS Open API paper REST',
+        brokerPaperEligible: true,
         at: new Date(now).toISOString(),
         eventRisk: { status: 'clear' },
         assessment: {
@@ -132,6 +134,23 @@ function readyState(row = trade()) {
     ],
   };
 }
+
+void test('broker entries require a KIS decision feed and its eligibility flag', () => {
+  for (const patch of [
+    { provider: 'Yahoo Finance' },
+    { brokerPaperEligible: false },
+    { brokerPaperEligible: undefined },
+  ]) {
+    const state = readyState();
+    const operation = selectBrokerPaperOperation(state, now);
+    Object.assign(state.instruments[0], patch);
+    assert.equal(selectBrokerPaperOperation(state, now), null);
+    assert.throws(
+      () => buildBrokerPaperIntent(state, operation, quote, now),
+      /AUTO_PAPER 진입 조건/,
+    );
+  }
+});
 
 const quote = {
   symbol: '005930.KS',
@@ -778,10 +797,13 @@ function memoryPool(initialState) {
         if (sql.includes('pg_try_advisory_lock'))
           return { rows: [{ locked: true }] };
         if (sql.includes('pg_advisory_unlock')) return { rows: [] };
-        if (sql.startsWith('SELECT payload'))
+        if (
+          sql.startsWith('SELECT payload') ||
+          sql.startsWith('SELECT COALESCE')
+        )
           return { rows: [{ payload: structuredClone(pool.state) }] };
         if (sql.startsWith('UPDATE paper_trading_sessions')) {
-          pool.state = JSON.parse(values[0]);
+          pool.state = { ...pool.state, ...JSON.parse(values[0]) };
           return { rows: [] };
         }
         throw new Error(`unexpected query: ${sql}`);

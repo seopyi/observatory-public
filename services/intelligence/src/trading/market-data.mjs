@@ -2,6 +2,9 @@
 // order feed: timestamp/delay/absence are retained and never replaced with demos.
 import { marketFeatures } from './features.mjs';
 import { krxPriceLimits, priceLimitState } from './price-limits.mjs';
+import { withDeadline } from '../lib/deadline.mjs';
+import { domesticSession } from './kis-domestic-session.mjs';
+import { usSession } from './kis-us-session.mjs';
 export const WATCHLIST = Object.freeze(
   [
     {
@@ -76,6 +79,14 @@ export const WATCHLIST = Object.freeze(
 );
 
 export const BENCHMARKS = [
+  {
+    symbol: 'SPY',
+    name: 'S&P 500 추종 SPY · 한투 전략 기준',
+    currency: 'USD',
+    exchange: 'AMEX',
+    market: '미국',
+    isIndex: true,
+  },
   {
     symbol: '^KS11',
     name: 'KOSPI',
@@ -379,77 +390,209 @@ export function parseMarketData(
 export function createMarketProvider({
   fetchImpl = fetch,
   now = Date.now,
+  requestTimeoutMs = 12_000,
+  providerTimeoutMs = 90_000,
+  kisProvider = null,
 } = {}) {
   const dailyCache = new Map();
   let blockedUntil = 0;
-  async function request(asset, interval, range) {
+  async function request(asset, interval, range, signal) {
     if (now() < blockedUntil)
       throw new Error('공급자 요청 제한 · 잠시 후 자동 재시도');
     const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(asset.symbol)}?interval=${interval}&range=${range}&events=splits&includeAdjustedClose=true`;
-    const response = await fetchImpl(url, {
-      headers: {
-        'User-Agent': 'PersonalWorldObservatory/0.2 (local-paper-research)',
-        accept: 'application/json',
+    return withDeadline(
+      async (requestSignal) => {
+        const response = await fetchImpl(url, {
+          headers: {
+            'User-Agent': 'PersonalWorldObservatory/0.2 (local-paper-research)',
+            accept: 'application/json',
+          },
+          signal: requestSignal,
+        });
+        requestSignal.throwIfAborted();
+        if (response.status === 429) blockedUntil = now() + 15 * 60_000;
+        if (!response.ok)
+          throw new Error(`시세 공급자 응답 오류 (${response.status})`);
+        const payload = await response.json();
+        requestSignal.throwIfAborted();
+        return payload;
       },
-      signal: AbortSignal.timeout(12_000),
-    });
-    if (response.status === 429) blockedUntil = now() + 15 * 60_000;
-    if (!response.ok)
-      throw new Error(`시세 공급자 응답 오류 (${response.status})`);
-    return response.json();
+      {
+        timeoutMs: requestTimeoutMs,
+        signal,
+        message: '시세 공급자 응답 시간 초과 · 자동 재시도',
+      },
+    );
   }
-  return async function collect(selected = WATCHLIST) {
-    const snapshots = [];
+  return async function collect(
+    selected = WATCHLIST,
+    { signal, onProgress } = {},
+  ) {
+    const collected = new Map();
     // Bound concurrency and cache slow-changing history to avoid excessive polling.
-    const assets = [...selected, ...BENCHMARKS];
-    // Universe screener values never pass into execution: only validated chart responses do.
-    for (let offset = 0; offset < assets.length; offset += 2) {
-      const group = await Promise.all(
-        assets.slice(offset, offset + 2).map(async (asset) => {
-          try {
-            let cached = dailyCache.get(asset.symbol);
-            if (!cached || now() - cached.at > 15 * 60_000) {
-              cached = {
-                payload: await request(asset, '1d', '2y'),
-                at: now(),
-              };
-              dailyCache.set(asset.symbol, cached);
-              if (dailyCache.size > 200)
-                dailyCache.delete(dailyCache.keys().next().value);
-            }
-            const quote = await request(asset, '1m', '1d');
-            return parseMarketData(cached.payload, quote, asset, now());
-          } catch (error) {
-            return {
-              symbol: asset.symbol,
-              name: asset.name,
-              currency: asset.currency,
-              market: asset.market,
-              exchange: asset.exchange,
-              exchangeCodes: asset.exchangeCodes,
-              exchangeLabel: asset.exchangeLabel,
-              benchmark: asset.benchmark,
-              sector: asset.sector,
-              stockCode: asset.stockCode,
-              isIndex: asset.isIndex,
-              entryUniverseAllowed: asset.entryUniverseAllowed,
-              selectionReason: asset.selectionReason,
-              synthetic: false,
-              state: 'error',
-              detail: String(error.message).slice(0, 180),
-              receivedAt: new Date(now()).toISOString(),
-              tradable: false,
-              provider: 'Yahoo Finance',
-            };
-          }
-        }),
+    const assets = [
+      ...new Map(
+        [
+          ...selected,
+          ...WATCHLIST.filter(
+            (asset) =>
+              kisProvider?.symbols.includes(asset.symbol) &&
+              !selected.some((item) => item.symbol === asset.symbol),
+          ),
+          ...BENCHMARKS,
+        ].map((asset) => [asset.symbol, asset]),
+      ).values(),
+    ];
+    const roundAt = now();
+    const priority = (asset) => {
+      const open =
+        asset.currency === 'USD'
+          ? usSession(roundAt).orderAllowed
+          : domesticSession(roundAt).orderAllowed;
+      const reference = asset.isIndex || asset.symbol === 'SPY';
+      return (
+        (open ? 0 : 4) +
+        (reference ? 0 : kisProvider?.symbols.includes(asset.symbol) ? 1 : 2)
       );
-      snapshots.push(...group);
-    }
+    };
+    const providerAssets = {
+      public: assets.filter((asset) => !kisProvider?.supports(asset)),
+      kis: assets
+        .filter((asset) => kisProvider?.supports(asset))
+        .sort((a, b) => priority(a) - priority(b)),
+    };
+    const progress = {
+      public: { completed: 0, usable: 0, total: providerAssets.public.length },
+      kis: { completed: 0, usable: 0, total: providerAssets.kis.length },
+    };
+    const kisRound = {};
+    const missing = (asset, provider, detail) => ({
+      symbol: asset.symbol,
+      name: asset.name,
+      currency: asset.currency,
+      market: asset.market,
+      exchange: asset.exchange,
+      exchangeCodes: asset.exchangeCodes,
+      exchangeLabel: asset.exchangeLabel,
+      benchmark: asset.benchmark,
+      sector: asset.sector,
+      stockCode: asset.stockCode,
+      isIndex: asset.isIndex,
+      entryUniverseAllowed: asset.entryUniverseAllowed,
+      selectionReason: asset.selectionReason,
+      brokerPositionCandidate: asset.brokerPositionCandidate,
+      synthetic: false,
+      state: 'error',
+      detail,
+      tradable: false,
+      brokerPaperEligible: false,
+      provider:
+        provider === 'kis' ? 'KIS Open API paper REST' : 'Yahoo Finance',
+    });
+    onProgress?.(structuredClone(progress));
+    await Promise.all(
+      Object.entries(providerAssets).map(async ([provider, selectedAssets]) => {
+        if (!selectedAssets.length) return;
+        try {
+          await withDeadline(
+            async (providerSignal) => {
+              let next = 0;
+              const worker = async () => {
+                while (next < selectedAssets.length) {
+                  providerSignal.throwIfAborted();
+                  const asset = selectedAssets[next++];
+                  let result;
+                  try {
+                    if (provider === 'kis') {
+                      result = await kisProvider.collect(asset, {
+                        signal: providerSignal,
+                        round: kisRound,
+                      });
+                    } else {
+                      let cached = dailyCache.get(asset.symbol);
+                      if (!cached || now() - cached.at > 15 * 60_000) {
+                        cached = {
+                          payload: await request(
+                            asset,
+                            '1d',
+                            '2y',
+                            providerSignal,
+                          ),
+                          at: now(),
+                        };
+                        providerSignal.throwIfAborted();
+                        dailyCache.set(asset.symbol, cached);
+                        if (dailyCache.size > 200)
+                          dailyCache.delete(dailyCache.keys().next().value);
+                      }
+                      const quote = await request(
+                        asset,
+                        '1m',
+                        '1d',
+                        providerSignal,
+                      );
+                      result = parseMarketData(
+                        cached.payload,
+                        quote,
+                        asset,
+                        now(),
+                      );
+                    }
+                  } catch (error) {
+                    providerSignal.throwIfAborted();
+                    result = missing(
+                      asset,
+                      provider,
+                      String(error.message).slice(0, 180),
+                    );
+                  }
+                  providerSignal.throwIfAborted();
+                  collected.set(asset.symbol, result);
+                  progress[provider].completed++;
+                  if (
+                    ['ready', 'closed'].includes(result.state) &&
+                    result.price > 0
+                  )
+                    progress[provider].usable++;
+                  onProgress?.(structuredClone(progress));
+                }
+              };
+              await Promise.all([worker(), worker()]);
+            },
+            {
+              timeoutMs: providerTimeoutMs,
+              signal,
+              message: 'market_provider_timeout',
+            },
+          );
+        } catch (error) {
+          signal?.throwIfAborted();
+          if (
+            error?.name !== 'TimeoutError' ||
+            error.message !== 'market_provider_timeout'
+          )
+            throw error;
+          progress[provider].timedOut = true;
+          for (const asset of selectedAssets)
+            if (!collected.has(asset.symbol))
+              collected.set(
+                asset.symbol,
+                missing(asset, provider, '공급자 수집 시간 초과 · 주문 불가'),
+              );
+          onProgress?.(structuredClone(progress));
+        }
+      }),
+    );
+    signal?.throwIfAborted();
+    const ordered = assets.map((asset) => collected.get(asset.symbol));
     return {
       collectedAt: new Date(now()).toISOString(),
-      instruments: snapshots.filter((asset) => !asset.isIndex),
-      benchmarks: snapshots.filter((asset) => asset.isIndex),
+      provider: kisProvider
+        ? 'KIS 국내·미국 모의 시세 · Yahoo Finance 연구 시세'
+        : 'Yahoo Finance',
+      collectionCoverage: structuredClone(progress),
+      instruments: ordered.filter((asset) => !asset.isIndex),
+      benchmarks: ordered.filter((asset) => asset.isIndex),
     };
   };
 }

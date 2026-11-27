@@ -1,3 +1,4 @@
+import { createBrokerAccountRunner } from './src/trading/broker-account-runner.mjs';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -13,31 +14,51 @@ import {
   commandMarketTrading,
   commandBrokerPaper,
   createMarketRunner,
-  updateBrokerPaperReadiness,
-  refreshBrokerPaperState,
+  recordBrokerPaperRun,
 } from './src/trading/market-store.mjs';
 import {
   createUniverseRunner,
   searchUniverse,
 } from './src/trading/universe-store.mjs';
 import { sendConditionalJson } from './src/lib/conditional-json.mjs';
-import {
-  createKisPaperAdapter,
-  createKisPaperReadinessProbe,
-  kisPaperFailureCode,
-} from './src/trading/kis-paper-adapter.mjs';
+import { kisPaperFailureCode } from './src/trading/kis-paper-adapter.mjs';
+import { createCoordinatedKisPaperAdapter } from './src/trading/kis-coordinated-adapter.mjs';
+import { createKisMarketProvider } from './src/trading/kis-market-data.mjs';
+import { createMarketProvider } from './src/trading/market-data.mjs';
 import { createBrokerPaperOrderRunner } from './src/trading/broker-paper-orchestrator.mjs';
 import { loadResearchMarket } from './src/trading/allocation-store.mjs';
 import { allocationPaperView } from './src/trading/allocation-paper.mjs';
+import { marketCollectionHealth } from './src/trading/market-health.mjs';
+import { createPortfolioTradingReader } from './src/trading/portfolio-view.mjs';
+import { saveEventEvidence } from './src/trading/event-intelligence-store.mjs';
+import { readMultiHorizonReview } from './src/trading/multi-horizon-review.mjs';
+import { createIntradayValidationReader } from './src/trading/intraday-validation.mjs';
+import {
+  createIntradayRunner,
+  readIntradayEvidence,
+  readIntradayReview,
+  initializeIntradayExecutionEvidence,
+} from './src/trading/intraday-store.mjs';
 
 const config = loadConfig();
 const pool = createPool(config.databaseUrl);
+const readIntradayValidation = createIntradayValidationReader(pool);
 const sources = sourceRegistry();
+const startedAt = Date.now();
+let runBrokerAccounts;
+const readPortfolio = createPortfolioTradingReader(pool, () =>
+  readMarketTrading(pool),
+);
 let tradingTimer;
 let universeTimer;
 let brokerPaperTimer;
+let intradayTimer;
+let runIntraday;
 let tradingTickBusy = false;
-let brokerPaperTickBusy = false;
+
+let intradayTickBusy = false;
+let stopping = false;
+let kisTestingRuntime = null;
 const allowedActions = new Set([
   'signal_marked',
   'signal_saved',
@@ -119,7 +140,10 @@ function limit(value, fallback) {
 let allocationCache = null;
 async function allocationMarket() {
   if (!allocationCache || Date.now() - allocationCache.at > 10 * 60_000)
-    allocationCache = { at: Date.now(), market: await loadResearchMarket(pool) };
+    allocationCache = {
+      at: Date.now(),
+      market: await loadResearchMarket(pool),
+    };
   return allocationCache.market;
 }
 
@@ -843,6 +867,34 @@ const server = createServer(async (request, response) => {
     `http://${request.headers.host ?? 'localhost'}`,
   );
   try {
+    if (
+      url.pathname === '/v1/trading/event-evidence' &&
+      request.method === 'POST'
+    ) {
+      if (
+        request.headers.origin &&
+        request.headers.origin !== config.allowedOrigin
+      ) {
+        sendJson(response, 403, { error: '허용되지 않은 요청입니다.' }, origin);
+        return;
+      }
+      if (!request.headers['content-type']?.includes('application/json')) {
+        sendJson(response, 415, { error: 'JSON 요청이 필요합니다.' }, origin);
+        return;
+      }
+      try {
+        const result = await saveEventEvidence(pool, await readJson(request));
+        sendJson(response, 200, result, origin);
+      } catch (error) {
+        sendJson(
+          response,
+          error.message === 'request_too_large' ? 413 : 400,
+          { error: String(error.message).slice(0, 200) },
+          origin,
+        );
+      }
+      return;
+    }
     if (url.pathname === '/v1/allocation' && request.method === 'GET') {
       sendJson(
         response,
@@ -854,6 +906,61 @@ const server = createServer(async (request, response) => {
         }),
         origin,
       );
+      return;
+    }
+    if (url.pathname === '/v1/trading/kis/status' && request.method === 'GET') {
+      sendJson(
+        response,
+        200,
+        {
+          environment: 'paper',
+          liveExecution: false,
+          paperSubmissionConfigured: config.kisPaper.submissionEnabled,
+          configured: Boolean(kisTestingRuntime),
+          requestBudget: kisTestingRuntime?.adapter.requestBudget() ?? null,
+          marketData: kisTestingRuntime?.marketData.status() ?? null,
+          intradayFeed: runIntraday?.status() ?? null,
+        },
+        origin,
+      );
+      return;
+    }
+    if (url.pathname === '/v1/trading/portfolio' && request.method === 'GET') {
+      sendConditionalJson(request, response, await readPortfolio(), origin);
+      return;
+    }
+    if (
+      url.pathname === '/v1/trading/strategies/review' &&
+      request.method === 'GET'
+    ) {
+      const [review, validation] = await Promise.all([
+        readMultiHorizonReview(pool),
+        readIntradayValidation(),
+      ]);
+      sendJson(
+        response,
+        200,
+        { ...review, intradayValidation: validation },
+        origin,
+      );
+      return;
+    }
+    if (url.pathname === '/v1/trading/validation' && request.method === 'GET') {
+      sendJson(response, 200, await readIntradayValidation(), origin);
+      return;
+    }
+    if (
+      url.pathname === '/v1/trading/intraday/review' &&
+      request.method === 'GET'
+    ) {
+      sendJson(response, 200, await readIntradayReview(pool), origin);
+      return;
+    }
+    if (
+      url.pathname === '/v1/trading/intraday/evidence' &&
+      request.method === 'GET'
+    ) {
+      sendJson(response, 200, await readIntradayEvidence(pool), origin);
       return;
     }
     if (url.pathname === '/v1/trading/universe' && request.method === 'GET') {
@@ -892,6 +999,9 @@ const server = createServer(async (request, response) => {
               'broker_baseline',
               'broker_release_kill_switch',
               'broker_resolve_unknown_cancel',
+              'broker_start_experiment',
+              'broker_start_intraday',
+              'broker_start_positions',
             ].includes(command?.action)
           )
             await commandBrokerPaper(pool, command);
@@ -926,14 +1036,26 @@ const server = createServer(async (request, response) => {
       return;
     }
     if (request.method === 'GET' && url.pathname === '/health') {
-      await pool.query('SELECT 1');
+      const result = await pool.query(
+        "SELECT payload#>>'{marketData,checkedAt}' AS checked_at, payload#>>'{marketData,status}' AS data_status, payload#>'{marketData,collectionCoverage}' AS providers FROM paper_trading_sessions WHERE id='market-v1'",
+      );
+      const marketCollection = marketCollectionHealth(
+        result.rows[0]?.checked_at,
+        { startedAt },
+      );
+      const ok = marketCollection.status !== 'stale';
       sendJson(
         response,
-        200,
+        ok ? 200 : 503,
         {
-          ok: true,
+          ok,
           service: 'observatory-intelligence',
           database: 'connected',
+          marketCollection: {
+            ...marketCollection,
+            dataStatus: result.rows[0]?.data_status ?? null,
+            providers: result.rows[0]?.providers ?? null,
+          },
           config: publicConfig(config),
           checkedAt: new Date().toISOString(),
         },
@@ -973,17 +1095,62 @@ async function start() {
   // probe. KIS can legitimately be slow or unavailable; that must close the
   // broker submission gate, not make the whole dashboard unreachable.
   await initializeMarketTrading(pool);
-  const runMarket = createMarketRunner(pool);
-  const runUniverse = createUniverseRunner(pool);
+  await initializeIntradayExecutionEvidence(pool);
+  const kisPaperAdapter = config.kisPaper.credentialsConfigured
+    ? createCoordinatedKisPaperAdapter({
+        ...config.kisPaper,
+        pool,
+        timeoutMs: config.fetchTimeoutMs,
+      })
+    : null;
+  const kisMarketData = kisPaperAdapter
+    ? createKisMarketProvider({ adapter: kisPaperAdapter })
+    : null;
+  if (kisMarketData)
+    kisTestingRuntime = { adapter: kisPaperAdapter, marketData: kisMarketData };
+  const runBrokerPaperOrder = kisPaperAdapter
+    ? createBrokerPaperOrderRunner(pool, kisPaperAdapter)
+    : null;
+  const executeBrokerPaperOrder = async () => {
+    if (stopping || !runBrokerPaperOrder) return;
+    const execution = await runBrokerPaperOrder().catch((error) => ({
+      kind: 'error',
+      code: kisPaperFailureCode(error),
+      reason: '모의주문 처리를 완료하지 못했습니다. 오류 코드를 확인하세요.',
+    }));
+    if (execution) await recordBrokerPaperRun(pool, execution);
+  };
+  const runMarket = createMarketRunner(pool, {
+    collect: createMarketProvider({ kisProvider: kisMarketData }),
+  });
+  const runUniverse = createUniverseRunner(pool, { refreshMs: 5 * 60_000 });
+  runIntraday = createIntradayRunner(pool, {
+    adapter: kisPaperAdapter,
+    onBrokerWork: executeBrokerPaperOrder,
+  });
+  intradayTimer = setInterval(async () => {
+    if (stopping || intradayTickBusy) return;
+    intradayTickBusy = true;
+    try {
+      await runIntraday();
+    } catch {
+      process.stderr.write(
+        '[intraday] Cycle failed; observations were not partially committed.\n',
+      );
+    } finally {
+      intradayTickBusy = false;
+    }
+  }, 1000);
   universeTimer = setInterval(() => {
     void runUniverse();
   }, 5000);
   void runUniverse();
   tradingTimer = setInterval(async () => {
-    if (tradingTickBusy) return;
+    if (stopping || tradingTickBusy) return;
     tradingTickBusy = true;
     try {
-      await runMarket();
+      const committed = await runMarket();
+      if (committed) await executeBrokerPaperOrder();
     } catch {
       process.stderr.write(
         '[paper] Cycle failed; no partial changes committed.\n',
@@ -995,80 +1162,39 @@ async function start() {
   server.listen(config.port, config.host, () => {
     process.stdout.write(`[api] listening on ${config.host}:${config.port}\n`);
   });
-  const kisPaperAdapter = config.kisPaper.credentialsConfigured
-    ? createKisPaperAdapter({
-        ...config.kisPaper,
-        timeoutMs: config.fetchTimeoutMs,
-      })
-    : null;
-  const probeBrokerPaper = createKisPaperReadinessProbe({
-    ...config.kisPaper,
-    timeoutMs: config.fetchTimeoutMs,
-    adapter: kisPaperAdapter,
-  });
-  const brokerPaperReadiness = await probeBrokerPaper();
-  await initializeMarketTrading(pool, { brokerPaperReadiness });
-  const runBrokerPaperOrder = kisPaperAdapter
-    ? createBrokerPaperOrderRunner(pool, kisPaperAdapter)
-    : null;
-  const refreshBrokerPaperReadiness = async (readiness) => {
-    if (!kisPaperAdapter) return false;
-    if (!readiness.brokerConnected || !readiness.approvedMarketData) {
-      await updateBrokerPaperReadiness(pool, {
-        ...readiness,
-        accountReadReady: false,
-        accountErrorCode: null,
-      });
-      return false;
-    }
-    try {
-      await refreshBrokerPaperState(pool, kisPaperAdapter);
-    } catch (error) {
-      await updateBrokerPaperReadiness(pool, {
-        ...readiness,
-        accountReadReady: false,
-        accountErrorCode: kisPaperFailureCode(error),
-      });
-      return false;
-    }
-    await updateBrokerPaperReadiness(pool, {
-      ...readiness,
-      accountReadReady: true,
-      accountErrorCode: null,
+  if (kisPaperAdapter) {
+    runBrokerAccounts = createBrokerAccountRunner(pool, kisPaperAdapter, {
+      ...config.kisPaper,
+      onBrokerWork: executeBrokerPaperOrder,
     });
-    await runBrokerPaperOrder().catch(() => undefined);
-    return true;
-  };
-  if (kisPaperAdapter) await refreshBrokerPaperReadiness(brokerPaperReadiness);
-  if (config.kisPaper.credentialsConfigured) {
-    brokerPaperTimer = setInterval(async () => {
-      if (brokerPaperTickBusy) return;
-      brokerPaperTickBusy = true;
-      try {
-        const readiness = await probeBrokerPaper();
-        await refreshBrokerPaperReadiness(readiness);
-      } catch (error) {
-        await updateBrokerPaperReadiness(pool, {
-          ...brokerPaperReadiness,
-          checkedAt: new Date().toISOString(),
-          approvedMarketData: false,
-          brokerConnected: false,
-          accountReadReady: false,
-          connectionErrorCode: kisPaperFailureCode(error),
-          accountErrorCode: null,
-        }).catch(() => undefined);
-      } finally {
-        brokerPaperTickBusy = false;
-      }
-    }, 60_000);
+    brokerPaperTimer = setInterval(() => {
+      if (!stopping) runBrokerAccounts();
+    }, 1000);
+    runBrokerAccounts();
   }
 }
 
 async function stop() {
+  if (stopping) return;
+  stopping = true;
   clearInterval(tradingTimer);
   clearInterval(universeTimer);
   clearInterval(brokerPaperTimer);
+  clearInterval(intradayTimer);
+  runIntraday?.stop();
+  runBrokerAccounts?.stop();
   server.close();
+  // Finish durable broker response recording before Docker stops the process.
+  // New broker mutations are blocked as soon as shutdown begins.
+  const deadline = Date.now() + 150_000;
+  while (
+    (tradingTickBusy ||
+      intradayTickBusy ||
+      runIntraday?.busy() ||
+      runBrokerAccounts?.busy()) &&
+    Date.now() < deadline
+  )
+    await new Promise((resolve) => setTimeout(resolve, 100));
   await pool.end();
 }
 

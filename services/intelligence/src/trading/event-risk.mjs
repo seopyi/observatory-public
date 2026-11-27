@@ -1,7 +1,9 @@
 import { classifyByRules, reportNameOf } from './disclosure-classify.mjs';
 import { DISCLOSURE_CATEGORIES } from './disclosure-taxonomy.mjs';
+import { officialEventSource } from './event-intelligence.mjs';
+import { publisherSourceMatches } from './event-provenance.mjs';
 
-export const EVENT_RISK_POLICY_VERSION = 'event-risk-v3';
+export const EVENT_RISK_POLICY_VERSION = 'event-risk-v4';
 
 const BLOCK_DAYS = Object.freeze({
   dilution: 3,
@@ -37,7 +39,9 @@ const activeSinceFirstSeen = (item, days, now) => {
 };
 
 const correctionKey = (item) =>
-  `${item.stockCode ?? ''}:${reportNameOf(item.reportName ?? item.title)}`;
+  item.sourceId === 'sec-filings'
+    ? (item.eventKey ?? item.id)
+    : `${item.stockCode ?? ''}:${reportNameOf(item.reportName ?? item.title)}`;
 
 const newsKey = (item) => {
   try {
@@ -64,6 +68,7 @@ const trustedNews = (items, now) => {
     if (
       !trust ||
       item.official !== true ||
+      !publisherSourceMatches(item.sourceId, item.url) ||
       !NEWS_MATCH_BASES.has(item.matchBasis)
     ) {
       unverifiedNewsCount += 1;
@@ -116,7 +121,7 @@ const trustedNews = (items, now) => {
 };
 
 /**
- * Only the official DART stream can hard-block. A recent item from an explicit
+ * Official DART and SEC streams can hard-block. A recent item from an explicit
  * publisher allowlist can make the setup caution/review, but never strengthens
  * a buy or creates an automatic trade. DART provides a filing date, not a
  * trustworthy intraday release time here, so firstSeenAt is the effective time:
@@ -144,10 +149,11 @@ export function assessEventRisk(items = [], coverage, now = Date.now()) {
   for (const item of items) {
     if (
       item.kind !== 'disclosure' ||
-      item.sourceId !== 'opendart-disclosures' ||
+      !['opendart-disclosures', 'sec-filings'].includes(item.sourceId) ||
       item.official !== true
     )
       continue;
+    if (!officialEventSource(item.sourceId, item.url)) continue;
     const firstSeenAt = Date.parse(item.firstSeenAt ?? '');
     if (!Number.isFinite(firstSeenAt) || firstSeenAt > now) {
       invalidOfficialTiming = true;

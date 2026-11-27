@@ -7,6 +7,7 @@ import {
   reconcileBrokerAccount,
   validateBrokerPaperAdapter,
 } from './broker-paper.mjs';
+import { brokerObservationMatchesOrder } from './broker-order-identity.mjs';
 
 export const BROKER_PAPER_ACCOUNTS = Object.freeze([
   Object.freeze({
@@ -145,12 +146,13 @@ function syncBrokerFills(book, accountId, executions, at) {
     }
     const deltaQuantity = quantity - Number(previous.quantity);
     if (deltaQuantity <= 1e-9) continue;
-    const order = book.orders.find(
+    const candidates = book.orders.filter(
       (candidate) =>
         candidate.accountId === accountId &&
-        candidate.brokerOrderId === brokerOrderId,
+        brokerObservationMatchesOrder(item, candidate),
     );
-    if (!order) continue;
+    if (candidates.length !== 1) continue;
+    const order = candidates[0];
     const deltaNotional = currentNotional - Number(previous.notional);
     const deltaFee = fee - Number(previous.fee);
     if (!(deltaNotional > 0 && finiteNonNegative(deltaFee))) {
@@ -176,6 +178,8 @@ function syncBrokerFills(book, accountId, executions, at) {
         price: deltaNotional / deltaQuantity,
         fee: deltaFee,
         at: item.at ?? at,
+        orderAt: item.orderAt ?? null,
+        observationTimePolicy: item.observationTimePolicy ?? null,
       },
       at,
     );
@@ -200,7 +204,13 @@ function recoverKnownBrokerOrders(book, accountId, openOrders, at) {
     )
       continue;
     const observed = openOrders.find(
-      (item) => item.brokerOrderId === order.brokerOrderId,
+      (item) =>
+        brokerObservationMatchesOrder(item, order) &&
+        book.orders.filter(
+          (candidate) =>
+            candidate.accountId === accountId &&
+            brokerObservationMatchesOrder(item, candidate),
+        ).length === 1,
     );
     if (!observed) continue;
     acceptBrokerOrder(book, order.clientOrderId, order.brokerOrderId, at, {
@@ -213,11 +223,20 @@ function recoverKnownBrokerOrders(book, accountId, openOrders, at) {
 
 export async function collectBrokerPaperAccountSnapshots(
   adapter,
-  { accounts = BROKER_PAPER_ACCOUNTS, baselines = {}, now = Date.now() } = {},
+  {
+    accounts = BROKER_PAPER_ACCOUNTS,
+    baselines = {},
+    now = Date.now(),
+    signal,
+    onSnapshot,
+    onStep,
+    priority = 5,
+  } = {},
 ) {
   validateBrokerPaperAdapter(adapter);
   const snapshots = [];
   for (const target of accounts) {
+    signal?.throwIfAborted();
     const baseline = baselines[target.accountId];
     const baselineAt = Date.parse(baseline?.establishedAt ?? '');
     const timeZone = target.market === 'US' ? 'America/New_York' : 'Asia/Seoul';
@@ -230,19 +249,30 @@ export async function collectBrokerPaperAccountSnapshots(
       exchange: target.exchange,
       from: executionFrom,
       at: now,
+      signal,
+      priority,
+      onStep: (stage) => onStep?.(stage, target.accountId),
     };
-    const account = await adapter.getAccount(query);
+    onStep?.('open_orders', target.accountId);
     const openOrders = await adapter.listOpenOrders(query);
+    onStep?.('executions', target.accountId);
     const executions = await adapter.listExecutions(query);
-    snapshots.push({
+    // Balance is last so reconciliation compares the queried fills with a
+    // newly received balance, rather than one captured before the queue wait.
+    onStep?.('balance', target.accountId);
+    const account = await adapter.getAccount({ ...query, openOrders });
+    const snapshot = {
       target,
       account,
       openOrders,
       executions,
       baselineEstablishedAt: baseline?.establishedAt ?? null,
       executionFrom,
-      observedAt: now,
-    });
+      observedAt: account.checkedAt ?? now,
+    };
+    signal?.throwIfAborted();
+    snapshots.push(snapshot);
+    await onSnapshot?.(snapshot);
   }
   return snapshots;
 }
@@ -260,6 +290,28 @@ export function applyBrokerPaperAccountSnapshots(
       throw new Error(
         '계좌 기준점이 조회 중 변경되어 다음 주기에 다시 확인합니다.',
       );
+    const previousAt = Date.parse(
+      book.observations[target.accountId]?.observedAt ?? '',
+    );
+    const snapshotAt =
+      typeof snapshot.observedAt === 'number'
+        ? snapshot.observedAt
+        : Date.parse(snapshot.observedAt ?? '');
+    if (
+      Number.isFinite(previousAt) &&
+      Number.isFinite(snapshotAt) &&
+      snapshotAt < previousAt
+    ) {
+      results.push(
+        book.reconciliation[target.accountId] ?? {
+          accountId: target.accountId,
+          status: 'not_checked',
+          at: iso(now),
+          differences: [],
+        },
+      );
+      continue;
+    }
     const observation = recordBrokerPaperObservation(
       book,
       {
@@ -327,10 +379,15 @@ export async function refreshBrokerPaperAccounts(
   adapter,
   { accounts = BROKER_PAPER_ACCOUNTS, now = Date.now() } = {},
 ) {
+  const collectionClock = Date.now();
   const snapshots = await collectBrokerPaperAccountSnapshots(adapter, {
     accounts,
     baselines: book.accountBaselines,
     now,
   });
-  return applyBrokerPaperAccountSnapshots(book, snapshots, now);
+  return applyBrokerPaperAccountSnapshots(
+    book,
+    snapshots,
+    now + Math.max(0, Date.now() - collectionClock),
+  );
 }

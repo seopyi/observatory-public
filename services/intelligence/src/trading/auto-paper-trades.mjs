@@ -1,5 +1,13 @@
+import {
+  benchmarkLevelAt,
+  entryObservation,
+  planFromMarketPrice,
+  validRiskPlan,
+} from './forward-fill.mjs';
 import { ensureHybridLedger } from './hybrid-ledger.mjs';
+import { floorQuantity, quantityStep } from './quantity.mjs';
 import { strategyConfigurationKey } from './validation-policy.mjs';
+import { eventEntryAllowedNow } from './event-intelligence.mjs';
 
 const ENTRY_TTL_MS = 5 * 60_000;
 const ACTIVE = new Set(['awaiting_entry', 'open']);
@@ -31,54 +39,38 @@ function audit(ledger, event) {
   ledger.audit = ledger.audit.slice(0, 5_000);
 }
 
-function currentRouteMatches(state, trade, instrument) {
+function currentRouteMatches(state, trade, instrument, now) {
   const route = instrument?.assessment?.decisionRoute;
   return (
     route?.route === 'AUTO_PAPER' &&
     route.strategyId === trade.strategyId &&
     route.policyVersion === trade.policyVersion &&
     configurationKey(state, route) === trade.configurationKey &&
-    route.plan?.initialRisk > 0 &&
-    route.plan?.maxQuantity > 0 &&
-    instrument.eventRisk?.status === 'clear'
+    validRiskPlan(route.plan) &&
+    finitePositive(route.plan.maxQuantity) &&
+    instrument.eventRisk?.status === 'clear' &&
+    eventEntryAllowedNow(instrument, now)
   );
-}
-
-function entryPlan(route, open, currency) {
-  const source = route.plan;
-  const scale = currency === 'KRW' ? 1 : 100;
-  const rounded = (value) => Math.round(value * scale) / scale;
-  const entryPrice = rounded(
-    open * (1 + (source.cost?.slippageBps ?? 0) / 10_000),
-  );
-  const riskRatio = source.initialRisk / source.entryPrice;
-  const initialRisk = rounded(entryPrice * riskRatio);
-  const rewardRisk =
-    (source.targetPrice - source.entryPrice) / source.initialRisk;
-  if (!(finitePositive(entryPrice) && finitePositive(initialRisk))) return null;
-  return {
-    ...source,
-    entryPrice,
-    stopPrice: rounded(entryPrice - initialRisk),
-    invalidationPrice: rounded(entryPrice - initialRisk),
-    targetPrice: rounded(entryPrice + initialRisk * rewardRisk),
-    initialRisk,
-  };
 }
 
 /**
  * AUTO_PAPER is an isolated signal ledger. It waits for a later completed
- * minute, rechecks the current route and event gate, and only then records a
- * simulated fill. It cannot create a broker order or mutate cash/positions.
+ * minute, rechecks the current route and event gate, and records a simulated
+ * fill at that observation's price and time, never at a past open. It cannot
+ * create a broker order or mutate cash/positions.
  */
 export function syncAutoPaperTrades(state, instruments, now = Date.now()) {
   const ledger = ensureHybridLedger(state);
   const current = new Map(instruments.map((item) => [item.symbol, item]));
+  const indices = new Map(
+    (state.benchmarks ?? []).map((item) => [item.symbol, item]),
+  );
 
   for (const trade of ledger.autoPaperTrades) {
     if (trade.status !== 'awaiting_entry') continue;
     const instrument = current.get(trade.symbol);
-    if (Date.parse(trade.expiresAt) <= now) {
+    const expiresAt = Date.parse(trade.expiresAt ?? '');
+    if (!Number.isFinite(expiresAt) || expiresAt <= now) {
       trade.status = 'expired';
       trade.closedAt = iso(now);
       trade.closeReason = '자동 모의 진입 유효시간이 지났습니다.';
@@ -89,7 +81,7 @@ export function syncAutoPaperTrades(state, instruments, now = Date.now()) {
       });
       continue;
     }
-    if (!currentRouteMatches(state, trade, instrument)) {
+    if (!currentRouteMatches(state, trade, instrument, now)) {
       trade.status = 'cancelled';
       trade.closedAt = iso(now);
       trade.closeReason =
@@ -103,42 +95,65 @@ export function syncAutoPaperTrades(state, instruments, now = Date.now()) {
       });
       continue;
     }
-    const entryBar = (instrument.intraday?.oneMinute ?? [])
-      .filter((bar) => {
-        const barAt = Date.parse(bar.at);
-        return (
-          Number.isFinite(barAt) &&
-          barAt > Date.parse(trade.marketAt) &&
-          barAt <= now &&
-          finitePositive(bar.open)
-        );
-      })
-      .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))[0];
-    if (!entryBar) continue;
+    const observation = entryObservation(trade, instrument, now);
+    if (!observation) continue;
     const route = instrument.assessment.decisionRoute;
-    const plan = entryPlan(route, entryBar.open, trade.currency);
+    const plan = planFromMarketPrice(
+      trade.intendedPlan,
+      observation.price,
+      trade.currency,
+    );
     if (!plan) {
       trade.status = 'cancelled';
       trade.closedAt = iso(now);
       trade.closeReason = '다음 분봉에서 유효한 위험 계획을 만들지 못했습니다.';
       continue;
     }
+    // A higher fill increases risk per share. Keep the original price-risk
+    // budget and honor a smaller allowance at revalidation; never enlarge it.
+    const quantity = floorQuantity(
+      Math.min(
+        route.plan.maxQuantity,
+        trade.intendedPlan.maxQuantity,
+        (trade.intendedPlan.maxQuantity * trade.intendedPlan.initialRisk) /
+          plan.initialRisk,
+      ),
+      quantityStep(state.config, trade.currency),
+    );
+    if (!finitePositive(quantity)) {
+      trade.status = 'cancelled';
+      trade.closedAt = iso(now);
+      trade.closeReason =
+        '다음 분봉 가격에서 기존 위험 한도로 주문할 수 없습니다.';
+      continue;
+    }
     trade.status = 'open';
-    trade.filledAt = entryBar.at;
-    trade.quantity = route.plan.maxQuantity;
+    trade.filledAt = observation.at;
+    trade.quantity = quantity;
     trade.fill = {
       price: plan.entryPrice,
       quantity: trade.quantity,
-      marketOpen: entryBar.open,
+      marketPrice: observation.price,
+      marketAt: observation.marketAt,
       slippageBps: plan.cost?.slippageBps ?? 0,
-      at: entryBar.at,
+      at: observation.at,
     };
     trade.plan = plan;
+    const benchmark = indices.get(
+      trade.benchmarkSymbol ?? instrument.benchmark,
+    );
+    const benchmarkEntry = benchmarkLevelAt(benchmark, observation.at);
     trade.outcome = {
       status: 'open',
       plan,
+      filledAt: observation.at,
+      benchmark: {
+        symbol: benchmark?.symbol ?? trade.benchmarkSymbol ?? null,
+        entryLevel: benchmarkEntry?.level ?? null,
+        entryAt: benchmarkEntry?.at ?? null,
+      },
       maxHoldingAt: iso(
-        Date.parse(entryBar.at) +
+        Date.parse(observation.at) +
           (state.config?.maxHoldingDays ?? 10) * 86_400_000,
       ),
       lastBarAt: null,
@@ -152,7 +167,7 @@ export function syncAutoPaperTrades(state, instruments, now = Date.now()) {
       symbol: trade.symbol,
       quantity: trade.quantity,
       price: plan.entryPrice,
-      at: entryBar.at,
+      at: observation.at,
     });
   }
 
@@ -161,9 +176,11 @@ export function syncAutoPaperTrades(state, instruments, now = Date.now()) {
     const route = instrument.assessment?.decisionRoute;
     if (
       route?.route !== 'AUTO_PAPER' ||
-      !route.plan?.initialRisk ||
-      !route.plan?.maxQuantity ||
-      instrument.eventRisk?.status !== 'clear'
+      !validRiskPlan(route.plan) ||
+      !finitePositive(route.plan.maxQuantity) ||
+      !(Date.parse(route.expiresAt ?? '') > now) ||
+      instrument.eventRisk?.status !== 'clear' ||
+      instrument.eventIntelligence?.entryAllowed === false
     )
       continue;
     const key = signalKey(state, instrument, route);
@@ -177,6 +194,7 @@ export function syncAutoPaperTrades(state, instruments, now = Date.now()) {
       name: instrument.name,
       currency: instrument.currency,
       market: instrument.market,
+      benchmarkSymbol: instrument.benchmark ?? null,
       sessionDate: sessionKey(instrument),
       strategyId: route.strategyId,
       regimeCode: instrument.assessment?.regime?.code ?? 'UNKNOWN',

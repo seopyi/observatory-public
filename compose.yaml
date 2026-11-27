@@ -10,7 +10,7 @@ services:
       - observatory-data:/var/lib/postgresql/data
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U observatory -d observatory"]
+      test: ['CMD-SHELL', 'pg_isready -U observatory -d observatory']
       interval: 5s
       timeout: 5s
       retries: 10
@@ -22,9 +22,12 @@ services:
       dockerfile: Dockerfile
     image: personal-world-observatory-intelligence:local
     ports:
-      - "127.0.0.1:4010:4010"
+      - '127.0.0.1:4010:4010'
     environment:
       NODE_ENV: production
+      # Collecting the full research ledger otherwise lets V8 grow past the
+      # shared Docker VM's available memory before garbage collection runs.
+      NODE_OPTIONS: --max-old-space-size=1024
       TZ: Asia/Seoul
       DATABASE_URL: postgresql://observatory:observatory-local-only@postgres:5432/observatory
       # Inside the container the API must accept the other containers; Docker
@@ -33,6 +36,10 @@ services:
       INTELLIGENCE_HOST: 0.0.0.0
       INTELLIGENCE_ALLOWED_ORIGIN: http://localhost:3000
       INTELLIGENCE_USER_AGENT: ${INTELLIGENCE_USER_AGENT:-PersonalWorldObservatory/0.1 (+private-local-use)}
+      SEC_USER_AGENT: ${SEC_USER_AGENT:-}
+      EVENT_EVIDENCE_FEED_URL: ${EVENT_EVIDENCE_FEED_URL:-}
+      EVENT_EVIDENCE_FEED_TOKEN: ${EVENT_EVIDENCE_FEED_TOKEN:-}
+      PUBLIC_EARNINGS_ENABLED: ${PUBLIC_EARNINGS_ENABLED:-true}
       DART_API_KEY: ${DART_API_KEY:-}
       KRX_AUTH_KEY: ${KRX_AUTH_KEY:-}
       KRX_ENDPOINT: ${KRX_ENDPOINT:-}
@@ -47,18 +54,38 @@ services:
       postgres:
         condition: service_healthy
     restart: unless-stopped
+    stop_grace_period: 180s
+    # Keep bounded failure-time diagnostics across the 30-minute audits.
+    # These rotated logs do not contain or replace the broker ledger.
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
+    mem_limit: 1536m
+    memswap_limit: 1536m
 
   intelligence-worker:
     image: personal-world-observatory-intelligence:local
     build:
       context: ./services/intelligence
       dockerfile: Dockerfile
-    command: ["node", "worker.mjs"]
+    command: ['node', 'worker.mjs']
     environment:
       NODE_ENV: production
+      # Provider identity lookups are bounded; cap the collector so a large
+      # document cannot exhaust the shared VM and kill the trading database.
+      NODE_OPTIONS: --max-old-space-size=512
       TZ: Asia/Seoul
       DATABASE_URL: postgresql://observatory:observatory-local-only@postgres:5432/observatory
       INTELLIGENCE_USER_AGENT: ${INTELLIGENCE_USER_AGENT:-PersonalWorldObservatory/0.1 (+private-local-use)}
+      SEC_USER_AGENT: ${SEC_USER_AGENT:-}
+      EVENT_EVIDENCE_FEED_URL: ${EVENT_EVIDENCE_FEED_URL:-}
+      EVENT_EVIDENCE_FEED_TOKEN: ${EVENT_EVIDENCE_FEED_TOKEN:-}
+      PUBLIC_EARNINGS_ENABLED: ${PUBLIC_EARNINGS_ENABLED:-true}
+      EVENT_AI_EXTRACTION_ENABLED: ${EVENT_AI_EXTRACTION_ENABLED:-false}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      EVENT_AI_MODEL: ${EVENT_AI_MODEL:-}
       DART_API_KEY: ${DART_API_KEY:-}
       KRX_AUTH_KEY: ${KRX_AUTH_KEY:-}
       KRX_ENDPOINT: ${KRX_ENDPOINT:-}
@@ -66,6 +93,9 @@ services:
       postgres:
         condition: service_healthy
     restart: unless-stopped
+    stop_grace_period: 180s
+    mem_limit: 768m
+    memswap_limit: 768m
     healthcheck:
       disable: true
 
@@ -76,12 +106,12 @@ services:
   #   docker compose run --rm backfill --spacing 3000
   #   docker compose run --rm backfill --status
   backfill:
-    profiles: ["backfill"]
+    profiles: ['backfill']
     image: personal-world-observatory-intelligence:local
     build:
       context: ./services/intelligence
       dockerfile: Dockerfile
-    entrypoint: ["node", "backfill.mjs"]
+    entrypoint: ['node', 'backfill.mjs']
     environment:
       NODE_ENV: production
       TZ: Asia/Seoul
@@ -90,17 +120,17 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    restart: "no"
+    restart: 'no'
 
   # Replay stored history through the live engine. Database only, no network.
   #   docker compose run --rm backtest --from 2024-01-01 --to 2024-12-31
   backtest:
-    profiles: ["backtest"]
+    profiles: ['backtest']
     image: personal-world-observatory-intelligence:local
     build:
       context: ./services/intelligence
       dockerfile: Dockerfile
-    entrypoint: ["node", "backtest.mjs"]
+    entrypoint: ['node', 'backtest.mjs']
     environment:
       NODE_ENV: production
       TZ: Asia/Seoul
@@ -108,7 +138,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    restart: "no"
+    restart: 'no'
 
   observatory:
     build:
@@ -118,7 +148,9 @@ services:
         INTELLIGENCE_API_URL: http://intelligence-api:4010
     image: personal-world-observatory:local
     ports:
-      - "127.0.0.1:3000:3000"
+      - '127.0.0.1:3000:3000'
+    volumes:
+      - ./public/github-weekly:/app/dist/client/github-weekly:ro
     environment:
       NODE_ENV: production
       TZ: Asia/Seoul
@@ -128,17 +160,18 @@ services:
         condition: service_healthy
     restart: unless-stopped
     # The runtime is a dev server pressed into long-running duty and its heap
-    # grows over hours. Cap it well under V8's own 1.4 GB abort so the kernel
-    # stops the container and the restart policy brings it back, instead of
-    # leaving a process that answers the port but serves nothing.
+    # grows over hours. Keep the memory cap; start-web.mjs also exits after
+    # sustained local health failure or sustained cgroup memory pressure. The
+    # restart policy recovers only the web process before it crowds the trader
+    # and PostgreSQL out of the Docker VM's shared memory budget.
     mem_limit: 1g
     init: true
     healthcheck:
       test:
         [
-          "CMD",
-          "node",
-          "-e",
+          'CMD',
+          'node',
+          '-e',
           "fetch('http://127.0.0.1:3000/api/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))",
         ]
       interval: 15s

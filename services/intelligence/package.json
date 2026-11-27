@@ -12,17 +12,19 @@
     "worker": "node worker.mjs",
     "worker:once": "node worker.mjs --once",
     "test": "node --test --test-reporter=spec",
-    "test:postgres": "node --test --test-reporter=spec test/trading-postgres.test.mjs test/market-postgres.test.mjs test/broker-paper-postgres.test.mjs",
+    "test:postgres": "node --test --test-concurrency=1 --test-reporter=spec test/trading-postgres.test.mjs test/market-postgres.test.mjs test/market-collection-postgres.test.mjs test/broker-paper-postgres.test.mjs test/weekly-review-postgres.test.mjs test/kis-scheduler-postgres.test.mjs test/event-intelligence-postgres.test.mjs test/intraday-postgres.test.mjs test/broker-positions.test.mjs test/financial-logic.test.mjs",
     "backfill": "node backfill.mjs",
     "backtest": "node backtest.mjs",
     "kis:preflight": "node kis-preflight.mjs",
     "kis:rehearsal": "node kis-paper-rehearsal.mjs",
-    "disclosure-eval": "node disclosure-eval.mjs"
+    "disclosure-eval": "node disclosure-eval.mjs",
+    "intraday:review": "node intraday-validation.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.70.0",
     "cheerio": "^1.1.2",
     "fast-xml-parser": "^5.2.5",
+    "fflate": "0.7.5",
     "pg": "^8.16.3"
   }
 }

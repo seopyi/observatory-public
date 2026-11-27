@@ -1,7 +1,16 @@
+import {
+  readBrokerState,
+  persistBrokerState,
+} from './src/trading/broker-state-store.mjs';
 import { randomUUID } from 'node:crypto';
 import { loadConfig } from './src/config.mjs';
-import { createPool, withTransaction } from './src/db.mjs';
-import { createKisPaperAdapter } from './src/trading/kis-paper-adapter.mjs';
+import {
+  createPool,
+  withTransaction,
+  acquireClient,
+  releaseClient,
+} from './src/db.mjs';
+import { createCoordinatedKisPaperAdapter } from './src/trading/kis-coordinated-adapter.mjs';
 import {
   acceptBrokerOrder,
   beginBrokerSubmission,
@@ -18,7 +27,8 @@ import {
   refreshBrokerPaperState,
   updateBrokerPaperReadiness,
 } from './src/trading/market-store.mjs';
-import { MARKET_SESSION } from './src/trading/market-engine.mjs';
+import { BROKER_PAPER_ACCOUNTS } from './src/trading/broker-paper-runtime.mjs';
+import { brokerPaperLimitPrice } from './src/trading/price-limits.mjs';
 import {
   assertFreshDomesticTradingMinute,
   assertOneShareRehearsalWindow,
@@ -40,9 +50,11 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const copy = (value) => JSON.parse(JSON.stringify(value));
 const config = loadConfig();
 const pool = createPool(config.databaseUrl);
-const adapter = createKisPaperAdapter({
+let operationClient;
+const adapter = createCoordinatedKisPaperAdapter({
   ...config.kisPaper,
-  timeoutMs: 30_000,
+  pool,
+  timeoutMs: 12_000,
   requestSpacingMs: 1_000,
   submissionEnabled: true,
 });
@@ -64,32 +76,19 @@ async function quoteWithRetry(input) {
 
 async function mutateBook(callback) {
   return withTransaction(pool, async (client) => {
-    const row = (
-      await client.query(
-        'SELECT payload FROM paper_trading_sessions WHERE id=$1 FOR UPDATE',
-        [MARKET_SESSION],
-      )
-    ).rows[0];
-    if (!row?.payload) throw new Error('broker paper 원장을 찾을 수 없습니다.');
-    const state = row.payload;
+    const state = await readBrokerState(client, { lock: true });
+    if (!state) throw new Error('broker paper 원장을 찾을 수 없습니다.');
     const book = ensureBrokerPaperBook(state);
     const result = callback(book, state);
-    await client.query(
-      'UPDATE paper_trading_sessions SET payload=$1::jsonb, updated_at=NOW() WHERE id=$2',
-      [JSON.stringify(state), MARKET_SESSION],
-    );
+    await persistBrokerState(client, state);
     return copy(result);
   });
 }
 
 async function readBook() {
-  const row = (
-    await pool.query('SELECT payload FROM paper_trading_sessions WHERE id=$1', [
-      MARKET_SESSION,
-    ])
-  ).rows[0];
-  if (!row?.payload) throw new Error('broker paper 원장을 찾을 수 없습니다.');
-  return ensureBrokerPaperBook(row.payload);
+  const state = await readBrokerState(pool);
+  if (!state) throw new Error('broker paper 원장을 찾을 수 없습니다.');
+  return ensureBrokerPaperBook(state);
 }
 
 async function prepareSubmission(intent) {
@@ -180,7 +179,9 @@ async function lookup(order, attempts = 4) {
 }
 
 async function accountState() {
-  await refreshBrokerPaperState(pool, adapter);
+  await refreshBrokerPaperState(pool, adapter, Date.now(), {
+    accounts: BROKER_PAPER_ACCOUNTS.filter((a) => a.market === 'KR'),
+  });
   const book = await readBook();
   const observation = book.observations['paper-krw'];
   const reconciliation = book.reconciliation['paper-krw'];
@@ -203,7 +204,7 @@ function makeIntent({ quote, side, sourceTradeId, sequence = 0 }) {
     quoteAt: quote.at,
     quantity: 1,
     orderType: 'limit',
-    limitPrice: quote.price,
+    limitPrice: brokerPaperLimitPrice(quote),
     sourceTradeId,
     leg: side === 'buy' ? 'entry' : 'exit',
     market: 'KR',
@@ -310,6 +311,11 @@ const result = {
 };
 
 try {
+  // The background runner must not interpret a one-off in-flight order as a
+  // crash recovery. Share its operation lock until the rehearsal is reconciled.
+  operationClient = await acquireClient(pool);
+  await operationClient.query('SELECT pg_advisory_lock(20260913)');
+  process.stderr.write('[rehearsal] Checking connection and quotes\n');
   const health = await adapter.health();
   await quoteWithRetry({ symbol: SYMBOL });
   await quoteWithRetry({ symbol: 'AAPL', exchange: 'NASD' });
@@ -330,6 +336,9 @@ try {
   await updateBrokerPaperReadiness(pool, {
     ...readiness,
   });
+  process.stderr.write(
+    '[rehearsal] Reading and reconciling existing holdings\n',
+  );
   const before = await accountState();
   const existingBook = await readBook();
   const plan = planOneSharePaperRehearsal({
@@ -351,6 +360,7 @@ try {
       );
   }
   await releaseRecoveredSwitches();
+  process.stderr.write('[rehearsal] Recovered safety switches checked\n');
 
   const sourceTradeId = plan.sourceTradeId ?? `rehearsal-${result.rehearsalId}`;
   if (recovering || alreadyCompleted) {
@@ -376,11 +386,15 @@ try {
   }
 
   if (!alreadyCompleted) {
+    process.stderr.write(
+      '[rehearsal] Closing the identified rehearsal position\n',
+    );
     await accountState();
     await flatten(sourceTradeId, result);
   }
   await releaseRecoveredSwitches();
   const verified = await accountState();
+  process.stderr.write('[rehearsal] Final reconciliation complete\n');
   result.final = {
     positions: verified.positions.length,
     openOrders: verified.openOrders.length,
@@ -402,9 +416,18 @@ try {
   process.exitCode = 2;
 } finally {
   await updateBrokerPaperReadiness(pool, {
-    paperSubmissionEnabled: false,
+    paperSubmissionEnabled: config.kisPaper.submissionEnabled,
     checkedAt: new Date().toISOString(),
   }).catch(() => undefined);
+  if (operationClient) {
+    let discard = false;
+    await operationClient
+      .query('SELECT pg_advisory_unlock(20260913)')
+      .catch(() => {
+        discard = true;
+      });
+    releaseClient(operationClient, discard);
+  }
   await pool.end();
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
 }

@@ -1,7 +1,11 @@
 import {
   DECISION_POLICY_VERSION,
+  FORWARD_PROMOTION_CRITERIA,
   FORWARD_VALIDATION_POLICY,
+  strategyEvidenceKey,
 } from './validation-policy.mjs';
+import { validRiskPlan } from './forward-fill.mjs';
+import { eventEntryAllowedNow } from './event-intelligence.mjs';
 
 export { DECISION_POLICY_VERSION };
 
@@ -25,13 +29,24 @@ function component(key, label, score, max, reasons) {
   };
 }
 
-function strategyQualification(evidence, configurationKey) {
+function strategyQualification(evidence, configurationKey, strategyId, market) {
   if (!evidence)
     return {
       qualified: false,
       reasons: ['미사용 구간 전략 성과 자료가 연결되지 않았습니다.'],
     };
   const checks = [
+    [
+      '완료된 검증 구간의 모든 체결 결과를 확인함',
+      evidence.allFilledOutcomesMeasured === true &&
+        evidence.unmeasuredOutcomes === 0,
+    ],
+    [
+      '현재 전략·시장과 같은 성과 자료',
+      Boolean(strategyEvidenceKey(strategyId, market)) &&
+        strategyEvidenceKey(evidence.strategyId, evidence.market) ===
+          strategyEvidenceKey(strategyId, market),
+    ],
     [
       '고정된 forward 검증 정책 자료',
       evidence.policyVersion === FORWARD_VALIDATION_POLICY &&
@@ -46,18 +61,54 @@ function strategyQualification(evidence, configurationKey) {
       Boolean(configurationKey) &&
         evidence.configurationKey === configurationKey,
     ],
-    ['완결 포지션 200개 이상', evidence.closedTrades >= 200],
-    ['비용 후 평균 손익 +0.10 R 이상', evidence.averageR >= 0.1],
+    [
+      '완결 포지션 200개 이상',
+      Number.isSafeInteger(evidence.closedTrades) &&
+        evidence.closedTrades >= FORWARD_PROMOTION_CRITERIA.closedTrades,
+    ],
+    [
+      '비용 후 평균 손익 +0.10 R 이상',
+      finite(evidence.averageR) &&
+        evidence.averageR >= FORWARD_PROMOTION_CRITERIA.averageR,
+    ],
     [
       '평균 손익 95% 하한이 0 R 초과 · 같은 날 진입은 한 묶음',
-      evidence.averageRLow95 > 0,
+      finite(evidence.averageRLow95) &&
+        evidence.averageRLow95 > FORWARD_PROMOTION_CRITERIA.averageRLow95,
+    ],
+    [
+      '평균 손익 t 3.0 이상 · 전략×시장 여러 개를 매달 다시 판정하는 보정',
+      finite(evidence.averageRLowT3) &&
+        evidence.averageRLowT3 > FORWARD_PROMOTION_CRITERIA.averageRLowT3,
+    ],
+    [
+      '같은 보유 구간의 지수보다 비용 후 평균 수익률이 높음 · 90% 이상 비교 가능',
+      finite(evidence.averageExcessReturn) &&
+        evidence.averageExcessReturn >
+          FORWARD_PROMOTION_CRITERIA.averageExcessReturn &&
+        Number.isSafeInteger(evidence.benchmarkMeasured) &&
+        evidence.benchmarkMeasured <= evidence.closedTrades &&
+        evidence.benchmarkMeasured >=
+          FORWARD_PROMOTION_CRITERIA.benchmarkCoverage * evidence.closedTrades,
     ],
     [
       '수익 팩터 1.20 이상',
-      evidence.profitFactorUnbounded === true || evidence.profitFactor >= 1.2,
+      evidence.profitFactorUnbounded === true ||
+        (finite(evidence.profitFactor) &&
+          evidence.profitFactor >= FORWARD_PROMOTION_CRITERIA.profitFactor),
     ],
-    ['비용 2배에서도 누적 R 양수', evidence.doubleCostCumulativeR > 0],
-    ['두 개 이상의 독립 구간에서 양수', evidence.positiveWindows >= 2],
+    [
+      '비용 2배에서도 누적 R 양수',
+      finite(evidence.doubleCostCumulativeR) &&
+        evidence.doubleCostCumulativeR >
+          FORWARD_PROMOTION_CRITERIA.doubleCostTotalR,
+    ],
+    [
+      '두 개 이상의 독립 구간에서 양수',
+      Number.isSafeInteger(evidence.positiveWindows) &&
+        evidence.positiveWindows >=
+          FORWARD_PROMOTION_CRITERIA.positiveCompletedWindows,
+    ],
   ];
   return {
     qualified:
@@ -85,11 +136,33 @@ export function routeTradeDecision({
   const hardBlocks = [];
   if (instrument?.state !== 'ready' || instrument?.tradable !== true)
     hardBlocks.push('거래 가능한 최신 시세가 아닙니다.');
-  if (!(instrument?.price > 0)) hardBlocks.push('유효한 가격이 없습니다.');
+  if (instrument?.synthetic === true)
+    hardBlocks.push('가상 시세는 실제 관측 전략의 근거로 사용할 수 없습니다.');
+  if (!(finite(instrument?.price) && instrument.price > 0))
+    hardBlocks.push('유효한 가격이 없습니다.');
   if (!finite(Date.parse(instrument?.at ?? '')))
     hardBlocks.push('시장 시각을 확인할 수 없습니다.');
   else if (Date.parse(instrument.at) > now)
     hardBlocks.push('미래 시각의 시세는 사용할 수 없습니다.');
+  else if (
+    now - Date.parse(instrument.at) >
+    (instrument.maxAgeSeconds ?? 180) * 1000
+  )
+    hardBlocks.push('시세가 허용된 최신성 기준을 넘었습니다.');
+  const receivedAt = Date.parse(instrument?.receivedAt ?? '');
+  if (!finite(receivedAt) || receivedAt > now)
+    hardBlocks.push('시세 수신 시각이 없거나 미래 시각입니다.');
+  const maxAgeSeconds = instrument?.maxAgeSeconds ?? 180;
+  if (!(finite(maxAgeSeconds) && maxAgeSeconds > 0))
+    hardBlocks.push('시세 최신성 한도가 유효하지 않습니다.');
+  if (
+    risk &&
+    (!validRiskPlan(risk) ||
+      !(finite(risk.maxQuantity) && risk.maxQuantity > 0))
+  )
+    hardBlocks.push(
+      '유효한 진입·손절·목표 또는 주문 수량을 확인할 수 없습니다.',
+    );
   if (instrument?.entryUniverseAllowed === false)
     hardBlocks.push('현재 진입 후보군에서 제외된 종목입니다.');
   if (operational.accountBlocked)
@@ -102,6 +175,8 @@ export function routeTradeDecision({
         ? eventRisk.reasons
         : ['중대 뉴스·공시 위험이 확인됐습니다.']),
     );
+  const eventIntelligence = instrument?.eventIntelligence;
+  if (eventIntelligence?.status === 'blocked') hardBlocks.push(...eventIntelligence.reasons);
 
   const checks = assessment?.checks ?? [];
   const passedChecks = checks.filter((item) => item.passed).length;
@@ -177,6 +252,8 @@ export function routeTradeDecision({
   const qualification = strategyQualification(
     strategyEvidence,
     configurationKey,
+    assessment?.strategyId,
+    instrument?.market,
   );
   const validation = component(
     'validation',
@@ -197,10 +274,13 @@ export function routeTradeDecision({
     qualification.qualified &&
     score >= 80 &&
     risk?.maxQuantity > 0 &&
-    eventStatus === 'clear'
+    eventStatus === 'clear' &&
+    eventEntryAllowedNow(instrument, now)
   )
     route = DECISION_ROUTES.AUTO_PAPER;
   else route = DECISION_ROUTES.REVIEW;
+  if (eventIntelligence?.entryAllowed === false)
+    reviewReasons.push(...eventIntelligence.reasons);
 
   return {
     route,

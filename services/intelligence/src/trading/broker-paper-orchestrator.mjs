@@ -1,3 +1,6 @@
+import { acquireClient, releaseClient } from '../db.mjs';
+import { withDeadline } from '../lib/deadline.mjs';
+import { brokerReconciliationAllowsTrading } from './paper-budget-review.mjs';
 import {
   acceptBrokerOrder,
   beginBrokerSubmission,
@@ -10,9 +13,35 @@ import {
   rejectBrokerOrder,
   requestBrokerCancel,
   submissionBlockers,
+  brokerAccountReadiness,
   validateBrokerPaperAdapter,
 } from './broker-paper.mjs';
 import { MARKET_SESSION } from './market-engine.mjs';
+import { eventEntryAllowedNow } from './event-intelligence.mjs';
+import { brokerPaperLimitPrice } from './price-limits.mjs';
+import { domesticOrderDeadline } from './kis-domestic-session.mjs';
+import { readBrokerState, persistBrokerState } from './broker-state-store.mjs';
+import {
+  brokerExperimentEntryEligible,
+  syncBrokerPaperExperiment,
+  brokerExperimentFor,
+} from './broker-paper-experiment.mjs';
+import {
+  brokerIntradayEntryEligible,
+  brokerIntradayEntryBlockers,
+  recordBrokerIntradayDecision,
+  syncBrokerIntraday,
+  brokerIntradayRiskConfig,
+} from './broker-intraday.mjs';
+import {
+  syncBrokerPositions,
+  positionTrades,
+  positionSleeve,
+  positionBudget,
+  brokerPositionEntryEligible,
+  brokerPositionEntryBlockers,
+  recordBrokerPositionDecision,
+} from './broker-positions.mjs';
 
 export const BROKER_ENTRY_SIGNAL_MAX_AGE_MS = 5 * 60_000;
 export const BROKER_ENTRY_ORDER_TTL_MS = 2 * 60_000;
@@ -21,11 +50,14 @@ export const BROKER_EXIT_MAX_ATTEMPTS = 3;
 export const BROKER_ACCOUNT_MAX_AGE_MS = 2 * 60_000;
 export const BROKER_QUOTE_MAX_AGE_MS = 10_000;
 export const BROKER_ENTRY_MAX_REFERENCE_DRIFT_BPS = 25;
+export const BROKER_WORK_LOCK = 20260913;
 
 export class BrokerPaperPreconditionError extends Error {
-  constructor(message) {
+  constructor(message, { reasons, diagnostics } = {}) {
     super(message);
     this.name = 'BrokerPaperPreconditionError';
+    this.reasons = reasons;
+    this.diagnostics = diagnostics;
   }
 }
 
@@ -52,7 +84,13 @@ const localDay = (at, timeZone) =>
   }).format(new Date(at));
 
 function hybridTrades(state) {
-  return state.hybridExperiment?.autoPaperTrades ?? [];
+  return [
+    ...(state.hybridExperiment?.autoPaperTrades ?? []),
+    ...(state.brokerPaper?.experiment?.trades ?? []),
+    ...(state.brokerPaper?.usExperiment?.trades ?? []),
+    ...(state.brokerPaper?.intraday?.trades ?? []),
+    ...positionTrades(state.brokerPaper),
+  ];
 }
 
 function tradeFor(state, tradeId) {
@@ -177,7 +215,8 @@ export function brokerDailyRealizedPnl(book, accountId, now = Date.now()) {
   const accountCosts = book.accountCosts?.[accountId];
   const observedAccountCosts =
     accountCosts?.day === day ? Number(accountCosts.dayAmount ?? 0) : 0;
-  if (Number.isFinite(observedAccountCosts)) realizedPnl -= observedAccountCosts;
+  if (Number.isFinite(observedAccountCosts))
+    realizedPnl -= observedAccountCosts;
   return {
     accountId,
     day,
@@ -191,6 +230,13 @@ export function brokerDailyRealizedPnl(book, accountId, now = Date.now()) {
 }
 
 function routeStillEligible(state, trade, instrument, now) {
+  if (trade.origin === 'broker-position')
+    return brokerPositionEntryEligible(state, trade, instrument, now);
+  if (trade.origin === 'broker-intraday')
+    return brokerIntradayEntryEligible(state, trade, instrument, now);
+  if (trade.origin === 'broker-experiment')
+    return brokerExperimentEntryEligible(state, trade, instrument, now);
+  if (state.brokerPaper?.intraday?.enabled) return false;
   const route = instrument?.assessment?.decisionRoute;
   const filledAt = finiteTime(trade.filledAt);
   const marketAt = finiteTime(instrument?.at);
@@ -202,20 +248,26 @@ function routeStillEligible(state, trade, instrument, now) {
     now - filledAt <= BROKER_ENTRY_SIGNAL_MAX_AGE_MS &&
     instrument?.state === 'ready' &&
     instrument?.tradable === true &&
+    instrument?.provider === 'KIS Open API paper REST' &&
+    instrument?.brokerPaperEligible === true &&
     marketAt !== null &&
     marketAt <= now &&
     route?.route === 'AUTO_PAPER' &&
     route.strategyId === trade.strategyId &&
     route.policyVersion === trade.policyVersion &&
     route.configurationKey === trade.configurationKey &&
-    instrument.eventRisk?.status === 'clear'
+    instrument.eventRisk?.status === 'clear' &&
+    eventEntryAllowedNow(instrument, now)
   );
 }
 
 function operationDescriptor(state, trade) {
-  const instrument = (state.instruments ?? []).find(
-    (item) => item.symbol === trade.symbol,
-  );
+  const instrument =
+    trade.origin === 'broker-intraday'
+      ? (state.intraday?.quotes?.[trade.symbol] ?? trade.instrument)
+      : ((state.instruments ?? []).find(
+          (item) => item.symbol === trade.symbol,
+        ) ?? (trade.origin === 'broker-position' ? trade.instrument : null));
   const broker = brokerExchange(instrument);
   return instrument && broker ? { instrument, broker } : null;
 }
@@ -241,12 +293,14 @@ function accountAllowsMutations(
 ) {
   const observedAt = finiteTime(book.observations?.[accountId]?.observedAt);
   return (
+    brokerAccountReadiness(book, accountId).accountReadReady === true &&
+    brokerAccountReadiness(book, accountId).approvedMarketData === true &&
     (riskReducing ||
       (!active(book.killSwitches?.system) &&
         !active(book.killSwitches?.accounts?.[accountId]) &&
         !active(book.killSwitches?.strategies?.[strategyId]))) &&
     Boolean(book.accountBaselines?.[accountId]) &&
-    book.reconciliation?.[accountId]?.status === 'matched' &&
+    brokerReconciliationAllowsTrading(book, accountId) &&
     observedAt !== null &&
     observedAt <= now &&
     now - observedAt <= BROKER_ACCOUNT_MAX_AGE_MS
@@ -271,6 +325,9 @@ function readinessAllowsMutations(book) {
  */
 export function selectBrokerPaperOperation(state, now = Date.now()) {
   const book = ensureBrokerPaperBook(state, now);
+  syncBrokerPaperExperiment(state, now);
+  syncBrokerIntraday(state, now);
+  syncBrokerPositions(state, now);
   const orphan = book.orders.find((order) =>
     ['submitting', 'cancel_pending'].includes(order.state),
   );
@@ -284,12 +341,30 @@ export function selectBrokerPaperOperation(state, now = Date.now()) {
           : '재시작 뒤 주문 취소 결과를 확정할 수 없습니다.',
     };
 
-  if (!readinessAllowsMutations(book)) return null;
+  if (!readinessAllowsMutations(book)) {
+    for (const trade of book.intraday?.trades ?? [])
+      if (trade.status === 'awaiting_entry')
+        recordBrokerIntradayDecision(
+          state,
+          trade,
+          'blocked',
+          submissionBlockers(book, {
+            accountId: trade.currency === 'KRW' ? 'paper-krw' : 'paper-usd',
+            strategyId: trade.strategyId,
+          }),
+          now,
+        );
+    return null;
+  }
 
   for (const order of book.orders) {
     if (order.leg !== 'exit' || !CANCELLABLE.has(order.state)) continue;
+    const createdAt = finiteTime(order.createdAt) ?? now;
     const stale =
-      now - (finiteTime(order.createdAt) ?? now) >= BROKER_EXIT_ORDER_TTL_MS;
+      now >=
+      (order.market === 'KR'
+        ? domesticOrderDeadline(createdAt, BROKER_EXIT_ORDER_TTL_MS)
+        : createdAt + BROKER_EXIT_ORDER_TTL_MS);
     if (
       stale &&
       accountAllowsMutations(book, order.accountId, order.strategyId, now, {
@@ -306,11 +381,22 @@ export function selectBrokerPaperOperation(state, now = Date.now()) {
   for (const order of book.orders) {
     if (order.leg !== 'entry' || !CANCELLABLE.has(order.state)) continue;
     const trade = tradeFor(state, order.sourceTradeId);
+    const createdAt = finiteTime(order.createdAt) ?? now;
+    const entryTtl =
+      trade?.origin === 'broker-intraday' ? 60_000 : BROKER_ENTRY_ORDER_TTL_MS;
     const stale =
-      now - (finiteTime(order.createdAt) ?? now) >= BROKER_ENTRY_ORDER_TTL_MS;
+      now >=
+      (order.market === 'KR'
+        ? domesticOrderDeadline(createdAt, entryTtl)
+        : createdAt + entryTtl);
     if (
       !trade ||
-      trade.status !== 'open' ||
+      (trade.status !== 'open' &&
+        !(
+          ['broker-experiment', 'broker-intraday', 'broker-position'].includes(
+            trade.origin,
+          ) && trade.status === 'awaiting_entry'
+        )) ||
       trade.outcome?.status !== 'open' ||
       stale
     )
@@ -397,7 +483,31 @@ export function selectBrokerPaperOperation(state, now = Date.now()) {
     if (orderFor(book, trade.id, 'entry')) continue;
     const descriptor = operationDescriptor(state, trade);
     if (!descriptor) continue;
-    if (!routeStillEligible(state, trade, descriptor.instrument, now)) continue;
+    if (!routeStillEligible(state, trade, descriptor.instrument, now)) {
+      if (
+        trade.origin === 'broker-position' &&
+        trade.status === 'awaiting_entry'
+      )
+        recordBrokerPositionDecision(
+          state,
+          trade,
+          'blocked',
+          brokerPositionEntryBlockers(state, trade, descriptor.instrument, now),
+          now,
+        );
+      if (
+        trade.origin === 'broker-intraday' &&
+        trade.status === 'awaiting_entry'
+      )
+        recordBrokerIntradayDecision(
+          state,
+          trade,
+          'blocked',
+          brokerIntradayEntryBlockers(state, trade, descriptor.instrument, now),
+          now,
+        );
+      continue;
+    }
     if (
       !accountAllowsMutations(
         book,
@@ -411,16 +521,101 @@ export function selectBrokerPaperOperation(state, now = Date.now()) {
         trade.symbol,
         trade.id,
       )
-    )
+    ) {
+      if (trade.origin === 'broker-intraday')
+        recordBrokerIntradayDecision(
+          state,
+          trade,
+          'blocked',
+          [
+            ...submissionBlockers(book, {
+              accountId: descriptor.broker.accountId,
+              strategyId: trade.strategyId,
+            }),
+            ...(!book.accountBaselines?.[descriptor.broker.accountId]
+              ? ['account_baseline_missing']
+              : []),
+            ...(!brokerReconciliationAllowsTrading(
+              book,
+              descriptor.broker.accountId,
+            )
+              ? ['account_reconciliation']
+              : []),
+            ...((() => {
+              const at = finiteTime(
+                book.observations?.[descriptor.broker.accountId]?.observedAt,
+              );
+              return (
+                at === null || at > now || now - at > BROKER_ACCOUNT_MAX_AGE_MS
+              );
+            })()
+              ? ['account_observation_stale']
+              : []),
+            ...(sameSymbolExposure(
+              book,
+              descriptor.broker.accountId,
+              trade.symbol,
+              trade.id,
+            )
+              ? ['existing_order_exposure']
+              : []),
+          ],
+          now,
+        );
       continue;
+    }
+    if (trade.origin === 'broker-intraday') {
+      const sizing = entrySizing(
+        state,
+        book,
+        trade,
+        descriptor.broker,
+        descriptor.instrument,
+      );
+      if (sizing.quantity < 1) {
+        recordBrokerIntradayDecision(
+          state,
+          trade,
+          'blocked',
+          [
+            ...(sizing.allocationBudget < sizing.unitCash
+              ? ['one_share_allocation_budget']
+              : []),
+            ...(sizing.riskBudget < sizing.riskPerShare
+              ? ['one_share_risk_budget']
+              : []),
+            ...(sizing.availableRiskBefore < sizing.riskPerShare
+              ? ['portfolio_risk_budget']
+              : []),
+            ...(sizing.availableCash < sizing.unitCash
+              ? ['available_cash']
+              : []),
+            ...(sizing.unknownRisk ? ['unknown_position_risk'] : []),
+            ...(sizing.invalidReasons ?? []),
+            'quantity_below_one',
+          ],
+          now,
+          sizing,
+        );
+        continue;
+      }
+    }
     const daily = brokerDailyRealizedPnl(
       book,
       descriptor.broker.accountId,
       now,
     );
+    const riskConfig =
+      trade.origin === 'broker-intraday'
+        ? brokerIntradayRiskConfig(state, trade)
+        : trade.origin === 'broker-experiment'
+          ? brokerExperimentFor(book, trade.currency).config
+          : trade.origin === 'broker-position'
+            ? positionSleeve(book, trade).config
+            : state.config;
     const dailyLossBudget =
       Number(book.accountBaselines[descriptor.broker.accountId]?.cash ?? 0) *
-      (Number(state.config?.dailyLossPct ?? 0) / 100);
+      (Number(riskConfig?.dailyLossPct ?? 0) / 100);
     if (daily.unknownCost)
       return {
         kind: 'manual_block',
@@ -442,6 +637,9 @@ export function selectBrokerPaperOperation(state, now = Date.now()) {
     return {
       kind: 'quote',
       leg: 'entry',
+      ...(trade.origin === 'broker-intraday'
+        ? { expiresAt: trade.expiresAt }
+        : {}),
       tradeId: trade.id,
       ...descriptor.broker,
       symbol: trade.symbol,
@@ -610,12 +808,22 @@ function validateEntryQuotePlan(plan, quotePrice) {
   return { signalReferencePrice, referenceDriftBps };
 }
 
-function entrySizing(state, book, trade, operation, quote) {
+function entrySizing(state, book, trade, operation, quote, now = Date.now()) {
   const baseline = book.accountBaselines[operation.accountId];
   const plan = trade.plan ?? trade.intendedPlan;
-  const riskPerShare = brokerRiskPerShare(plan, quote.price);
+  const sizingPrice =
+    trade.origin === 'broker-intraday' ? quote.ask : quote.price;
+  const riskPerShare = brokerRiskPerShare(plan, sizingPrice);
   const maxQuantity = Number(plan?.maxQuantity);
-  const maxPortfolioRiskPct = Number(state.config?.maxPortfolioRiskPct);
+  const riskConfig =
+    trade.origin === 'broker-intraday'
+      ? brokerIntradayRiskConfig(state, trade)
+      : trade.origin === 'broker-experiment'
+        ? brokerExperimentFor(book, trade.currency).config
+        : trade.origin === 'broker-position'
+          ? positionSleeve(book, trade).config
+          : state.config;
+  const maxPortfolioRiskPct = Number(riskConfig?.maxPortfolioRiskPct);
   if (
     !baseline ||
     !(riskPerShare > 0 && maxQuantity > 0) ||
@@ -628,19 +836,55 @@ function entrySizing(state, book, trade, operation, quote) {
       availableRiskBefore: 0,
       unknownRisk: false,
       riskPerShare: null,
+      invalidReasons: [
+        ...(!baseline ? ['account_baseline_missing'] : []),
+        ...(!(maxQuantity > 0) ? ['plan_quantity_invalid'] : []),
+        ...(!(maxPortfolioRiskPct > 0) ? ['portfolio_risk_configuration'] : []),
+        ...(sizingPrice <= Number(plan?.stopPrice) ? ['entry_below_stop'] : []),
+        ...(!(riskPerShare > 0) ? ['invalid_risk_plan'] : []),
+      ],
     };
-  const feeBps = Number(plan.cost?.feeBps ?? state.config?.feeBps ?? 0);
-  const unitCash = quote.price * (1 + Math.max(0, feeBps) / 10_000);
+  const feeBps = Number(plan.cost?.feeBps ?? riskConfig?.feeBps ?? 0);
+  const unitCash = sizingPrice * (1 + Math.max(0, feeBps) / 10_000);
   const riskBudget =
-    Number(baseline.cash) * (Number(state.config?.riskPerTradePct ?? 0) / 100);
+    Number(baseline.cash) * (Number(riskConfig?.riskPerTradePct ?? 0) / 100);
   const allocationBudget =
-    Number(baseline.cash) * (Number(state.config?.allocationPct ?? 0) / 100);
+    Number(baseline.cash) * (Number(riskConfig?.allocationPct ?? 0) / 100);
   const portfolioRiskBudget =
     Number(baseline.cash) * (maxPortfolioRiskPct / 100);
   const reservation = brokerPortfolioRiskReservation(book, operation.accountId);
-  const availableRiskBefore = reservation.unknownRisk
+  let availableRiskBefore = reservation.unknownRisk
     ? 0
     : Math.max(0, portfolioRiskBudget - reservation.committedRisk);
+  if (trade.origin === 'broker-intraday') {
+    const budget = book.intraday.budgets[trade.currency];
+    const ids = new Set(book.intraday.trades.map((t) => t.id));
+    const used = reservation.trades
+      .filter((t) => ids.has(t.tradeId))
+      .reduce((sum, t) => sum + (t.committedRisk ?? 0), 0);
+    availableRiskBefore = Math.min(
+      availableRiskBefore,
+      Math.max(0, (budget.capital * budget.maximumRiskPct) / 100 - used),
+    );
+  }
+  const sleeveBudget =
+    trade.origin === 'broker-position'
+      ? positionBudget(
+          book,
+          positionSleeve(book, trade),
+          state.instruments,
+          now,
+        )
+      : null;
+  if (sleeveBudget)
+    availableRiskBefore = Math.min(
+      availableRiskBefore,
+      sleeveBudget.availableRisk,
+    );
+  const spendableCash = Math.min(
+    availableCash(book, operation.accountId),
+    sleeveBudget?.availableCash ?? Infinity,
+  );
   const quantity = Math.max(
     0,
     Math.floor(
@@ -650,12 +894,16 @@ function entrySizing(state, book, trade, operation, quote) {
         riskBudget / riskPerShare,
         availableRiskBefore / riskPerShare,
         allocationBudget / unitCash,
-        availableCash(book, operation.accountId) / unitCash,
+        spendableCash / unitCash,
       ),
     ),
   );
   return {
     quantity,
+    riskBudget,
+    allocationBudget,
+    unitCash,
+    availableCash: spendableCash,
     portfolioRiskBudget,
     committedRiskBefore: reservation.committedRisk,
     availableRiskBefore,
@@ -678,6 +926,16 @@ export function buildBrokerPaperIntent(
       'AUTO_PAPER 원본 거래를 찾을 수 없습니다.',
     );
   validateQuote(quote, operation, now);
+  if (
+    quote.executionPolicy === 'intraday-book' &&
+    (!(quote.bid > 0 && quote.ask >= quote.bid) ||
+      !Number.isFinite(finiteTime(quote.bookAt)) ||
+      finiteTime(quote.bookAt) > now ||
+      now - finiteTime(quote.bookAt) > BROKER_QUOTE_MAX_AGE_MS)
+  )
+    throw new BrokerPaperPreconditionError(
+      '10초 이내의 장중 호가가 필요합니다.',
+    );
   const observation = book.observations[operation.accountId];
   const observedAt = finiteTime(observation?.observedAt);
   if (
@@ -692,7 +950,7 @@ export function buildBrokerPaperIntent(
     throw new BrokerPaperPreconditionError(
       '승인된 broker paper 계좌 기준점이 없습니다.',
     );
-  if (book.reconciliation[operation.accountId]?.status !== 'matched')
+  if (!brokerReconciliationAllowsTrading(book, operation.accountId))
     throw new BrokerPaperPreconditionError(
       '최근 broker paper 계좌 대사가 일치하지 않습니다.',
     );
@@ -713,22 +971,116 @@ export function buildBrokerPaperIntent(
   let entryRisk = null;
   let entryQuote = null;
   if (operation.leg === 'entry') {
-    if (!routeStillEligible(state, trade, descriptor.instrument, now))
+    // Keep the signal's bars, event coverage and WebSocket provenance, but never
+    // let a cached book override the executable quote fetched for this order.
+    const entryInstrument =
+      trade.origin === 'broker-intraday'
+        ? {
+            ...descriptor.instrument,
+            price: quote.price,
+            at: quote.at,
+            bid: quote.bid,
+            ask: quote.ask,
+            bidSize: quote.bidSize,
+            askSize: quote.askSize,
+            bookAt: quote.bookAt,
+          }
+        : trade.origin === 'broker-position'
+          ? {
+              ...descriptor.instrument,
+              price: quote.price,
+              at: quote.at,
+              receivedAt: quote.at,
+            }
+          : descriptor.instrument;
+    if (!routeStillEligible(state, trade, entryInstrument, now))
       throw new BrokerPaperPreconditionError(
         'AUTO_PAPER 진입 조건이 더 이상 유효하지 않습니다.',
+        trade.origin === 'broker-intraday'
+          ? {
+              reasons: brokerIntradayEntryBlockers(
+                state,
+                trade,
+                entryInstrument,
+                now,
+              ),
+              diagnostics: {
+                quotePrice: quote.price,
+                quoteAt: quote.at,
+                bid: quote.bid,
+                ask: quote.ask,
+                bidSize: quote.bidSize,
+                askSize: quote.askSize,
+                bookAt: quote.bookAt,
+                stopPrice: trade.plan?.stopPrice,
+                targetPrice: trade.plan?.targetPrice,
+                entryCeilingPrice: trade.plan?.entryCeilingPrice,
+                signalTriggerPrice: trade.signalEvidence?.triggerPrice,
+                signalBarAt: trade.signalEvidence?.barAt,
+              },
+            }
+          : {},
       );
     const plan = trade.plan ?? trade.intendedPlan;
-    entryQuote = validateEntryQuotePlan(plan, quote.price);
-    entryRisk = entrySizing(state, book, trade, operation, quote);
+    if (trade.origin === 'broker-intraday') {
+      const drift = (quote.price / plan.referenceLastPrice - 1) * 10_000;
+      const reasons = [
+        ...(quote.executionPolicy !== 'intraday-book'
+          ? ['fresh_book_required']
+          : []),
+        ...(!(quote.ask > plan.stopPrice) || !(quote.price > plan.stopPrice)
+          ? ['entry_below_stop']
+          : []),
+        ...(!(quote.ask <= plan.entryCeilingPrice)
+          ? ['ask_above_entry_ceiling']
+          : []),
+        ...(!Number.isFinite(drift) ||
+        drift < -BROKER_ENTRY_MAX_REFERENCE_DRIFT_BPS
+          ? ['signal_price_drift']
+          : []),
+      ];
+      if (reasons.length)
+        throw new BrokerPaperPreconditionError(
+          '장중 신호 가격·매도 호가·손절 조건이 변경됐습니다.',
+          {
+            reasons,
+            diagnostics: {
+              quotePrice: quote.price,
+              bid: quote.bid,
+              ask: quote.ask,
+              quoteAt: quote.at,
+              bookAt: quote.bookAt,
+              stopPrice: plan.stopPrice,
+              entryCeilingPrice: plan.entryCeilingPrice,
+              signalReferencePrice: plan.referenceLastPrice,
+              driftBps: drift,
+            },
+          },
+        );
+      entryQuote = {
+        signalReferencePrice: plan.referenceLastPrice,
+        referenceDriftBps: drift,
+      };
+    } else entryQuote = validateEntryQuotePlan(plan, quote.price);
+    entryRisk = entrySizing(state, book, trade, operation, quote, now);
     quantity = entryRisk.quantity;
-    signalAt = trade.filledAt;
+    signalAt = [
+      'broker-experiment',
+      'broker-intraday',
+      'broker-position',
+    ].includes(trade.origin)
+      ? trade.signalAt
+      : trade.filledAt;
   } else if (operation.leg === 'exit') {
     if (trade.outcome?.status === 'open')
       throw new BrokerPaperPreconditionError(
         'AUTO_PAPER 청산 조건이 아직 확정되지 않았습니다.',
       );
     quantity = Math.floor(attributedQuantity(book, trade.id));
-    signalAt = trade.outcome?.closedAt;
+    signalAt =
+      trade.origin === 'broker-intraday'
+        ? trade.outcome?.requestedAt
+        : trade.outcome?.closedAt;
     parentOrderId = orderFor(book, trade.id, 'entry')?.clientOrderId ?? null;
   } else
     throw new BrokerPaperPreconditionError(
@@ -754,7 +1106,10 @@ export function buildBrokerPaperIntent(
     quoteAt: quote.at,
     quantity,
     orderType: 'limit',
-    limitPrice: quote.price,
+    limitPrice: brokerPaperLimitPrice(
+      quote,
+      operation.leg === 'entry' ? 'buy' : 'sell',
+    ),
     sourceTradeId: trade.id,
     leg: operation.leg,
     parentOrderId,
@@ -768,6 +1123,20 @@ export function buildBrokerPaperIntent(
       initialRisk: plan?.initialRisk ?? null,
       riskPerShare: entryRisk?.riskPerShare ?? null,
       brokerQuotePrice: quote.price,
+      ...(trade.origin === 'broker-position'
+        ? {
+            horizon: trade.horizon,
+            signalDailyAsOf: trade.signalEvidence?.dailyAsOf ?? null,
+          }
+        : {}),
+      ...(trade.origin === 'broker-intraday' && operation.leg === 'entry'
+        ? {
+            signalExpiresAt: trade.expiresAt,
+            signalTriggerPrice: trade.signalEvidence?.triggerPrice ?? null,
+            signalBarAt: trade.signalEvidence?.barAt ?? null,
+            signalCompletedClose: trade.signalEvidence?.completedClose ?? null,
+          }
+        : {}),
       portfolioRiskBudget: entryRisk?.portfolioRiskBudget ?? null,
       committedRiskBefore: entryRisk?.committedRiskBefore ?? null,
       availableRiskBefore: entryRisk?.availableRiskBefore ?? null,
@@ -780,6 +1149,14 @@ export function buildBrokerPaperIntent(
       dailyLossBudget: operation.dailyLossBudget ?? null,
     },
   };
+  if (
+    trade.origin === 'broker-intraday' &&
+    operation.leg === 'entry' &&
+    intent.limitPrice < quote.ask
+  )
+    throw new BrokerPaperPreconditionError(
+      '현재 매도 호가에 맞는 지정가를 만들 수 없습니다.',
+    );
   const blockers = submissionBlockers(book, intent);
   if (blockers.length)
     throw new BrokerPaperPreconditionError(blockers.join(' '));
@@ -824,19 +1201,11 @@ async function transaction(client, callback) {
 }
 
 async function lockedState(client) {
-  return (
-    await client.query(
-      'SELECT payload FROM paper_trading_sessions WHERE id=$1 FOR UPDATE',
-      [MARKET_SESSION],
-    )
-  ).rows[0]?.payload;
+  return readBrokerState(client, { lock: true });
 }
 
 async function persistState(client, state) {
-  await client.query(
-    'UPDATE paper_trading_sessions SET payload=$1::jsonb, updated_at=NOW() WHERE id=$2',
-    [JSON.stringify(state), MARKET_SESSION],
-  );
+  await persistBrokerState(client, state);
 }
 
 async function prepareOperation(client, now) {
@@ -845,7 +1214,15 @@ async function prepareOperation(client, now) {
     if (!state) return null;
     const book = ensureBrokerPaperBook(state, now);
     const operation = selectBrokerPaperOperation(state, now);
-    if (!operation) return null;
+    if (!operation) {
+      if (
+        book.experiment?.enabled ||
+        book.usExperiment?.enabled ||
+        book.intraday?.enabled
+      )
+        await persistState(client, state);
+      return null;
+    }
     if (operation.kind === 'orphan') {
       const order = markBrokerOrderUnknown(
         book,
@@ -882,6 +1259,13 @@ async function prepareOperation(client, now) {
       await persistState(client, state);
       return { kind: 'cancel', order: { ...order } };
     }
+    if (
+      book.experiment?.enabled ||
+      book.usExperiment?.enabled ||
+      book.intraday?.enabled ||
+      book.positionStrategies?.enabled
+    )
+      await persistState(client, state);
     return operation;
   });
 }
@@ -928,6 +1312,45 @@ async function finishSubmission(client, orderId, response, error, now) {
           exchange: response.exchange,
         });
     linkBrokerPaperOrder(state, order, now);
+    const trade = tradeFor(state, order.sourceTradeId);
+    if (trade?.origin === 'broker-position')
+      recordBrokerPositionDecision(
+        state,
+        trade,
+        error
+          ? error.lookupRequired
+            ? 'submission_unknown'
+            : 'submission_rejected'
+          : 'submitted',
+        error
+          ? [String(error.code ?? error.message)]
+          : ['주문 접수 · 체결 조회 대기'],
+        now,
+        {
+          leg: order.leg,
+          clientOrderId: order.clientOrderId,
+          brokerOrderId: order.brokerOrderId,
+        },
+      );
+    if (trade?.origin === 'broker-intraday')
+      recordBrokerIntradayDecision(
+        state,
+        trade,
+        error
+          ? error.lookupRequired
+            ? 'submission_unknown'
+            : 'submission_rejected'
+          : 'submitted',
+        error
+          ? [String(error.code ?? error.message)]
+          : ['broker_order_accepted'],
+        now,
+        {
+          leg: order.leg,
+          clientOrderId: order.clientOrderId,
+          brokerOrderId: order.brokerOrderId,
+        },
+      );
     await persistState(client, state);
     return order;
   });
@@ -949,6 +1372,48 @@ async function finishCancel(client, orderId, error, now) {
   });
 }
 
+async function recordNoSubmission(
+  client,
+  operation,
+  stage,
+  reasons,
+  now,
+  diagnostics,
+) {
+  const reason = Array.isArray(reasons) ? reasons.join(', ') : reasons;
+  await transaction(client, async () => {
+    const state = await lockedState(client);
+    if (!state) return;
+    const trade = tradeFor(state, operation.tradeId);
+    if (trade)
+      recordBrokerPositionDecision(
+        state,
+        trade,
+        stage,
+        Array.isArray(reasons) ? reasons : [reason],
+        now,
+        diagnostics,
+      );
+    if (trade)
+      recordBrokerIntradayDecision(
+        state,
+        trade,
+        stage,
+        Array.isArray(reasons) ? reasons : [reason],
+        now,
+        diagnostics,
+      );
+    await persistState(client, state);
+  });
+  return {
+    kind: 'not_submitted',
+    tradeId: operation.tradeId,
+    symbol: operation.symbol,
+    side: operation.leg === 'entry' ? 'buy' : 'sell',
+    reason,
+  };
+}
+
 /**
  * One operation per call keeps the external side effect bounded. The durable
  * submitting/cancel_pending state is committed before a KIS POST, so a crash
@@ -964,11 +1429,15 @@ export function createBrokerPaperOrderRunner(
   return async function runBrokerPaperOrder() {
     if (busy) return null;
     busy = true;
-    const client = await pool.connect();
+    let client;
     let locked = false;
+    let discard = false;
     try {
+      client = await acquireClient(pool);
       locked = (
-        await client.query('SELECT pg_try_advisory_lock(20260913) AS locked')
+        await client.query(
+          `SELECT pg_try_advisory_lock(${BROKER_WORK_LOCK}) AS locked`,
+        )
       ).rows[0].locked;
       if (!locked) return null;
       const at = now();
@@ -981,31 +1450,80 @@ export function createBrokerPaperOrderRunner(
         } catch (caught) {
           error = caught;
         }
-        return finishCancel(
+        return await finishCancel(
           client,
           operation.order.clientOrderId,
           error,
           now(),
         );
       }
-      const marketStatus = await adapter.getMarketStatus(operation);
-      if (marketStatus?.verified !== true || marketStatus?.open !== true)
-        return {
-          kind: 'not_submitted',
-          reason:
-            marketStatus?.reason ||
-            '브로커의 공식 거래일·정규장 상태를 확인할 수 없습니다.',
-        };
-      const quote = await adapter.getQuote(operation);
       let order;
+      const readStartedAt = now();
       try {
+        const remaining = operation.expiresAt
+          ? Date.parse(operation.expiresAt) - now()
+          : 30_000;
+        const { marketStatus, quote } = await withDeadline(
+          async (signal) => {
+            const input = { ...operation, signal, priority: 10 };
+            const marketStatus = await adapter.getMarketStatus(input);
+            signal.throwIfAborted();
+            if (marketStatus?.verified !== true || marketStatus?.open !== true)
+              return { marketStatus };
+            const quote = await adapter.getQuote(input);
+            signal.throwIfAborted();
+            return { marketStatus, quote };
+          },
+          {
+            timeoutMs: Math.max(1, Math.min(60_000, remaining)),
+            message: 'broker_order_read_deadline',
+          },
+        );
+        if (marketStatus?.verified !== true || marketStatus?.open !== true)
+          return await recordNoSubmission(
+            client,
+            operation,
+            'market_closed',
+            marketStatus?.reason ||
+              '브로커의 공식 거래일·정규장 상태를 확인할 수 없습니다.',
+            now(),
+          );
         order = await prepareSubmission(client, operation, quote, now());
       } catch (error) {
         if (error instanceof BrokerPaperPreconditionError)
-          return { kind: 'not_submitted', reason: error.message };
+          return await recordNoSubmission(
+            client,
+            operation,
+            'submission_precondition',
+            error.reasons?.length ? error.reasons : error.message,
+            now(),
+            { ...error.diagnostics, preflightMs: now() - readStartedAt },
+          );
+        if (operation.tradeId?.startsWith('kis-intraday:'))
+          return await recordNoSubmission(
+            client,
+            operation,
+            error.name === 'TimeoutError' ? 'preflight_timeout' : 'quote_error',
+            error.name === 'TimeoutError'
+              ? 'BROKER_ORDER_READ_DEADLINE'
+              : String(error.code ?? 'KIS_QUOTE_ERROR'),
+            now(),
+            {
+              preflightMs: now() - readStartedAt,
+              requestPath: error.requestPath ?? null,
+            },
+          );
         throw error;
       }
-      if (!order) return null;
+      if (!order)
+        return await recordNoSubmission(
+          client,
+          operation,
+          'selection_changed',
+          'fresh_signal_selection_changed',
+          now(),
+          { preflightMs: now() - readStartedAt },
+        );
       let response = null;
       let error = null;
       try {
@@ -1013,7 +1531,7 @@ export function createBrokerPaperOrderRunner(
       } catch (caught) {
         error = caught;
       }
-      return finishSubmission(
+      return await finishSubmission(
         client,
         order.clientOrderId,
         response,
@@ -1023,9 +1541,11 @@ export function createBrokerPaperOrderRunner(
     } finally {
       if (locked)
         await client
-          .query('SELECT pg_advisory_unlock(20260913)')
-          .catch(() => undefined);
-      client.release();
+          .query(`SELECT pg_advisory_unlock(${BROKER_WORK_LOCK})`)
+          .catch(() => {
+            discard = true;
+          });
+      releaseClient(client, discard);
       busy = false;
     }
   };

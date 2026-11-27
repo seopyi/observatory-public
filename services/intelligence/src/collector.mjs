@@ -262,12 +262,29 @@ async function persistResult(pool, source, runId, response, parsed) {
       );
     }
 
+    if (source.id === 'sec-filings' && parsed.stockCoverage?.length)
+      await client.query(
+        `INSERT INTO market_event_coverage (symbol,source_id,status,checked_at)
+        SELECT symbol,$1,status,CAST("checkedAt" AS timestamptz)
+        FROM jsonb_to_recordset($2::jsonb) AS r(symbol text,status text,"checkedAt" text)
+        ON CONFLICT (symbol,source_id) DO UPDATE SET
+          status=EXCLUDED.status,checked_at=EXCLUDED.checked_at
+        WHERE market_event_coverage.checked_at <= EXCLUDED.checked_at`,
+        [source.id, JSON.stringify(parsed.stockCoverage)],
+      );
     await client.query(
       `UPDATE intelligence_poll_runs
           SET finished_at=NOW(), outcome='success', http_status=$2,
               fetched_bytes=$3, item_count=$4, event_count=$5, metric_count=$6
         WHERE run_id=$1`,
-      [runId, response.status, response.bytes, items.length, events.length, metrics.length],
+      [
+        runId,
+        response.status,
+        response.bytes,
+        items.length,
+        events.length,
+        metrics.length,
+      ],
     );
     await client.query(
       `UPDATE intelligence_sources
@@ -285,7 +302,11 @@ async function persistResult(pool, source, runId, response, parsed) {
       ],
     );
   });
-  return { items: items.length, events: events.length, metrics: metrics.length };
+  return {
+    items: items.length,
+    events: events.length,
+    metrics: metrics.length,
+  };
 }
 
 async function failRun(pool, source, runId, error) {
@@ -333,20 +354,26 @@ export async function collectSource(pool, source, config) {
         [source.id],
       );
       const { parsed, response } = await source.collect({
+        pool,
         knownIds: new Set(known.rows.map((row) => row.external_id)),
-        fetchPage: (url) =>
+        fetchPage: (url, options = {}) =>
           fetchWithPolicy(url, {
             timeoutMs: config.fetchTimeoutMs,
             retries: config.fetchRetries,
             userAgent: config.userAgent,
             headers: source.headers,
+            ...(source.userAgent ? { userAgent: source.userAgent } : {}),
+            ...source.fetchPolicy,
+            ...options,
           }),
       });
       const counts = await persistResult(pool, source, runId, response, parsed);
       return { sourceId: source.id, outcome: 'success', ...counts };
     }
     const resolvedUrl =
-      typeof source.resolveUrl === 'function' ? source.resolveUrl() : source.url;
+      typeof source.resolveUrl === 'function'
+        ? source.resolveUrl()
+        : source.url;
     const response = await fetchWithPolicy(resolvedUrl, {
       timeoutMs: config.fetchTimeoutMs,
       retries: config.fetchRetries,
@@ -371,13 +398,24 @@ export async function collectSource(pool, source, config) {
   }
 }
 
-export async function collectDueSources(pool, sources, config, { all = false } = {}) {
+export async function collectDueSources(
+  pool,
+  sources,
+  config,
+  { all = false } = {},
+) {
   const dueIds = new Set(await dueSourceIds(pool, { all }));
-  const due = sources.filter((source) => source.enabled && dueIds.has(source.id));
+  const due = sources.filter(
+    (source) => source.enabled && dueIds.has(source.id),
+  );
   const results = [];
   for (let index = 0; index < due.length; index += config.workerConcurrency) {
     const batch = due.slice(index, index + config.workerConcurrency);
-    results.push(...(await Promise.all(batch.map((source) => collectSource(pool, source, config)))));
+    results.push(
+      ...(await Promise.all(
+        batch.map((source) => collectSource(pool, source, config)),
+      )),
+    );
   }
   return results;
 }

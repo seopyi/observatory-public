@@ -1,8 +1,19 @@
 import { createHash } from 'node:crypto';
+import { createKisMarketReaders } from './kis-market-readers.mjs';
+import { brokerPaperLimitPrice } from './price-limits.mjs';
+import { sameBrokerOrderId } from './broker-order-identity.mjs';
+import { usSession, usTradingMinuteIsValid } from './kis-us-session.mjs';
+import {
+  domesticSession,
+  domesticTradingMinuteIsValid,
+} from './kis-domestic-session.mjs';
 
 export const KIS_PAPER_BASE_URL =
   'https://openapivts.koreainvestment.com:29443';
 export const KIS_PAPER_ADAPTER_ID = 'kis-paper-v1';
+// KIS notice updated 2026-04-20: paper REST is one request per second.
+// Leave a small margin and never allow a caller to lower this account budget.
+export const KIS_PAPER_REQUEST_SPACING_MS = 1_100;
 
 const operation = (path, trId) => Object.freeze({ path, trId });
 
@@ -78,6 +89,10 @@ export const KIS_PAPER_API_CONTRACT = Object.freeze({
       'VTTS3012R',
     ),
   }),
+  buyingPower: operation(
+    '/uapi/overseas-stock/v1/trading/inquire-psamount',
+    'VTTS3007R',
+  ),
 });
 
 const USA_EXCHANGES = new Set(['NASD', 'NYSE', 'AMEX']);
@@ -129,8 +144,7 @@ const timeStamp = (at, timeZone = 'Asia/Seoul') => {
   return `${parts.hour}${parts.minute}${parts.second}`;
 };
 const domesticRegularSession = (at) => {
-  const stamp = timeStamp(at, 'Asia/Seoul');
-  return stamp >= '090500' && stamp <= '152000';
+  return domesticSession(at).orderAllowed;
 };
 const brokerDateTime = (day, time, timeZone = 'Asia/Seoul') => {
   if (!/^\d{8}$/.test(day) || !/^\d{6}$/.test(time)) return null;
@@ -183,11 +197,28 @@ const brokerDateTime = (day, time, timeZone = 'Asia/Seoul') => {
 };
 
 export class KisPaperApiError extends Error {
-  constructor(message, { code = 'KIS_API_ERROR', status = null } = {}) {
+  constructor(
+    message,
+    {
+      code = 'KIS_API_ERROR',
+      status = null,
+      upstreamCode = null,
+      requestPath = null,
+    } = {},
+  ) {
     super(message);
     this.name = 'KisPaperApiError';
     this.code = code;
     this.status = status;
+    // Diagnostics only: retain the existing failure/recovery classification.
+    this.upstreamCode = /^EGW\d{5}$/.test(upstreamCode ?? '')
+      ? upstreamCode
+      : null;
+    this.requestPath = /^\/(?:uapi|oauth2)\/[A-Za-z0-9/_-]+$/.test(
+      requestPath ?? '',
+    )
+      ? requestPath
+      : null;
   }
 }
 
@@ -311,7 +342,7 @@ function brokerOrder(row, descriptor, clientOrderId = null) {
     filledQuantity,
     remainingQuantity:
       remainingQuantity || Math.max(0, quantity - filledQuantity),
-    limitPrice: number(row.ord_unpr ?? row.ovrs_ord_unpr),
+    limitPrice: number(row.ord_unpr ?? row.ovrs_ord_unpr ?? row.ft_ord_unpr3),
     rawStatus: text(row.ord_dvsn_name ?? row.ord_stat_name) || null,
   };
 }
@@ -330,16 +361,30 @@ function execution(
   const day = text(row.ord_dt) || dateStamp(fallbackAt);
   const time = text(row.ord_tmd ?? row.ccld_tmd);
   const executionId = `${descriptor.market}-${day}-${brokerOrderId}`;
-  const orderAt = brokerDateTime(
-    day,
-    time,
-    descriptor.market === 'US' ? 'America/New_York' : 'Asia/Seoul',
-  );
+  const domesticDay = text(row.dmst_ord_dt);
+  const domesticTime = text(row.thco_ord_tmd);
+  const domesticAt =
+    descriptor.market === 'US'
+      ? brokerDateTime(domesticDay, domesticTime, 'Asia/Seoul')
+      : null;
+  const orderAt =
+    domesticAt ??
+    brokerDateTime(
+      day,
+      time,
+      descriptor.market === 'US' ? 'America/New_York' : 'Asia/Seoul',
+    );
   return {
     executionId,
     sourceExecutionId: executionId,
     clientOrderId,
     brokerOrderId,
+    side:
+      text(row.sll_buy_dvsn_cd ?? row.sll_buy_dvsn) === '01'
+        ? 'sell'
+        : text(row.sll_buy_dvsn_cd ?? row.sll_buy_dvsn) === '02'
+          ? 'buy'
+          : null,
     symbol: text(row.pdno ?? row.ovrs_pdno) || descriptor.symbol,
     market: descriptor.market,
     exchange: text(row.ovrs_excg_cd) || descriptor.exchange,
@@ -347,9 +392,10 @@ function execution(
     price,
     fee: number(row.tot_fee ?? row.fee ?? row.tot_tax),
     // KIS inquire-ccnl exposes the order time, not a reliable fill time. Use
-    // the first observation time for daily loss controls and retain the
-    // reported order timestamp only as supporting metadata.
+    // the completed inquiry receipt time for daily loss controls and retain
+    // the reported order timestamp only as supporting metadata.
     at: iso(fallbackAt),
+    observationTimePolicy: 'kis-execution-receipt-v2',
     orderAt,
     timeBasis: 'observed',
   };
@@ -374,10 +420,11 @@ export function createKisPaperAdapter(options = {}) {
     1_000,
     Math.min(30_000, options.timeoutMs ?? 12_000),
   );
-  const requestSpacingMs = Math.max(
-    0,
-    Math.min(5_000, options.requestSpacingMs ?? 550),
-  );
+  const configuredSpacing = Number(options.requestSpacingMs);
+  const requestSpacingMs = Number.isFinite(configuredSpacing)
+    ? Math.max(KIS_PAPER_REQUEST_SPACING_MS, Math.min(5_000, configuredSpacing))
+    : KIS_PAPER_REQUEST_SPACING_MS;
+  const monotonicNow = options.monotonicNow ?? (() => performance.now());
   const sleepImpl =
     options.sleepImpl ??
     ((delay) => new Promise((resolve) => setTimeout(resolve, delay)));
@@ -391,7 +438,10 @@ export function createKisPaperAdapter(options = {}) {
   const accountProductCode = text(options.accountProductCode || '01');
   const submissionEnabled = config.submissionEnabled;
   const recentQuotes = new Map();
+  const realtimeBooks = new Map();
   const domesticMarketDays = new Map();
+  const domesticSessionEvidence = new Map();
+  let domesticScheduleSupported = true;
   let token = null;
   let tokenExpiresAt = 0;
   let tokenRequest = null;
@@ -399,15 +449,27 @@ export function createKisPaperAdapter(options = {}) {
   let nextRequestAt = 0;
 
   const endpoint = (path) => `${KIS_PAPER_BASE_URL}${path}`;
+  const marketReaders = createKisMarketReaders(request, now);
 
-  async function paceRequest() {
+  const scheduleRequest = options.scheduleRequest ?? localScheduleRequest;
+  async function localScheduleRequest(send, { signal } = {}) {
+    let pendingResponse;
     const scheduled = requestQueue.then(async () => {
-      const delay = Math.max(0, nextRequestAt - Date.now());
-      if (delay) await sleepImpl(delay);
-      nextRequestAt = Date.now() + requestSpacingMs;
+      signal?.throwIfAborted();
+      let delay = nextRequestAt - monotonicNow();
+      while (delay > 0) {
+        await sleepImpl(delay);
+        delay = nextRequestAt - monotonicNow();
+      }
+      nextRequestAt = monotonicNow() + requestSpacingMs;
+      signal?.throwIfAborted();
+      // Start the actual fetch inside its slot. Reserving a slot and resuming
+      // the caller later can bunch concurrent fetches together after a stall.
+      pendingResponse = send();
     });
     requestQueue = scheduled.catch(() => undefined);
     await scheduled;
+    return pendingResponse;
   }
 
   async function responseJson(response, path) {
@@ -418,12 +480,15 @@ export function createKisPaperAdapter(options = {}) {
       throw new KisPaperApiError(`KIS ${path} 응답을 해석할 수 없습니다.`, {
         code: 'KIS_INVALID_RESPONSE',
         status: response.status,
+        requestPath: path,
       });
     }
     if (!response.ok)
       throw new KisPaperApiError(`KIS ${path} 요청이 실패했습니다.`, {
         code: text(body?.msg_cd) || 'KIS_HTTP_ERROR',
         status: response.status,
+        upstreamCode: body?.error_code ?? body?.msg_cd,
+        requestPath: path,
       });
     if ('rt_cd' in body && text(body.rt_cd) !== '0')
       throw new KisPaperApiError(
@@ -440,21 +505,22 @@ export function createKisPaperAdapter(options = {}) {
       let response = null;
       for (let attempt = 0; attempt < 3; attempt += 1) {
         try {
-          response = await fetchImpl(
-            endpoint(KIS_PAPER_API_CONTRACT.token.path),
-            {
-              method: 'POST',
-              headers: {
-                'content-type': 'application/json',
-                accept: 'text/plain',
-              },
-              body: JSON.stringify({
-                grant_type: 'client_credentials',
-                appkey: appKey,
-                appsecret: appSecret,
+          response = await scheduleRequest(
+            () =>
+              fetchImpl(endpoint(KIS_PAPER_API_CONTRACT.token.path), {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  accept: 'text/plain',
+                },
+                body: JSON.stringify({
+                  grant_type: 'client_credentials',
+                  appkey: appKey,
+                  appsecret: appSecret,
+                }),
+                signal: AbortSignal.timeout(timeoutMs),
               }),
-              signal: AbortSignal.timeout(timeoutMs),
-            },
+            { path: KIS_PAPER_API_CONTRACT.token.path, method: 'POST' },
           );
           break;
         } catch {
@@ -494,37 +560,57 @@ export function createKisPaperAdapter(options = {}) {
 
   async function request(
     path,
-    { method = 'GET', trId, params, body, trCont = '' },
+    {
+      method = 'GET',
+      trId,
+      params,
+      body,
+      trCont = '',
+      beforeSend,
+      signal,
+      priority = 0,
+    },
   ) {
     const readOnly = method === 'GET';
     for (let attempt = 0; ; attempt += 1) {
+      signal?.throwIfAborted();
       const authorization = await accessToken();
-      await paceRequest();
       const url = new URL(endpoint(path));
       if (params)
         for (const [key, value] of Object.entries(params))
           url.searchParams.set(key, String(value ?? ''));
       let response;
       try {
-        response = await fetchImpl(url, {
-          method,
-          headers: {
-            'content-type': 'application/json',
-            accept: 'text/plain',
-            authorization: `Bearer ${authorization}`,
-            appkey: appKey,
-            appsecret: appSecret,
-            tr_id: trId,
-            custtype: 'P',
-            tr_cont: trCont,
+        response = await scheduleRequest(
+          () => {
+            beforeSend?.();
+            return fetchImpl(url, {
+              method,
+              headers: {
+                'content-type': 'application/json',
+                accept: 'text/plain',
+                authorization: `Bearer ${authorization}`,
+                appkey: appKey,
+                appsecret: appSecret,
+                tr_id: trId,
+                custtype: 'P',
+                tr_cont: trCont,
+              },
+              body: body ? JSON.stringify(body) : undefined,
+              signal: signal
+                ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+                : AbortSignal.timeout(timeoutMs),
+            });
           },
-          body: body ? JSON.stringify(body) : undefined,
-          signal: AbortSignal.timeout(timeoutMs),
-        });
-      } catch {
+          { signal, priority: readOnly ? priority : 20, path, method },
+        );
+      } catch (caught) {
+        signal?.throwIfAborted();
+        if (caught instanceof KisPaperApiError) throw caught;
         const error = new KisPaperApiError(`KIS ${path} 연결이 끊겼습니다.`, {
           code: 'KIS_TRANSPORT',
         });
+        error.requestPath = path;
         if (!(readOnly && attempt < 3)) throw error;
         await sleepImpl(1_500 * (attempt + 1));
         continue;
@@ -536,21 +622,49 @@ export function createKisPaperAdapter(options = {}) {
         };
       } catch (error) {
         // KIS can enforce a stricter per-second quota than the documented
-        // client pacing at busy moments. Only idempotent reads may retry;
-        // order/cancel POST requests must remain exactly-once attempts.
-        if (!(readOnly && error?.code === 'EGW00201' && attempt < 3))
+        // client pacing at busy moments: EGW00201 at the gateway, EGW00215
+        // ("원장에서 허용 가능한 초당 거래건수를 초과") at the ledger, which a
+        // second process on the same app key triggers. Only idempotent reads
+        // may retry; order/cancel POST requests must remain exactly-once.
+        if (
+          !(
+            readOnly &&
+            ['EGW00201', 'EGW00215'].includes(error?.code) &&
+            attempt < 3
+          )
+        ) {
+          error.requestPath = path;
           throw error;
-        await sleepImpl(1_500 * (attempt + 1));
+        }
+        if (!options.quotaWaitApplied?.(response))
+          await sleepImpl(1_500 * (attempt + 1));
       }
     }
   }
 
-  async function paged(path, trId, params, outputKey, contextSize) {
+  async function paged(
+    path,
+    trId,
+    params,
+    outputKey,
+    contextSize,
+    context = {},
+  ) {
     const result = [];
+    let outputPresent = true;
     const next = { ...params };
     let trCont = '';
     for (let page = 0; page < 10; page += 1) {
-      const response = await request(path, { trId, params: next, trCont });
+      const response = await request(path, {
+        trId,
+        params: next,
+        trCont,
+        signal: context.signal,
+        priority: context.priority ?? 5,
+      });
+      outputPresent &&=
+        response.body[outputKey] !== null &&
+        typeof response.body[outputKey] === 'object';
       result.push(...rows(response.body[outputKey]));
       const continuation = text(
         response.headers?.get?.('tr_cont'),
@@ -558,6 +672,7 @@ export function createKisPaperAdapter(options = {}) {
       if (!['M', 'F'].includes(continuation))
         return {
           rows: result,
+          outputPresent,
           summary: rows(response.body.output2),
           body: response.body,
         };
@@ -584,6 +699,8 @@ export function createKisPaperAdapter(options = {}) {
       descriptor.market === 'KR'
         ? await request(KIS_PAPER_API_CONTRACT.quote.KR.path, {
             trId: KIS_PAPER_API_CONTRACT.quote.KR.trId,
+            signal: input?.signal,
+            priority: input?.priority ?? (input?.kind === 'quote' ? 10 : 0),
             params: {
               FID_COND_MRKT_DIV_CODE: descriptor.quoteExchange,
               FID_INPUT_ISCD: descriptor.symbol,
@@ -591,6 +708,8 @@ export function createKisPaperAdapter(options = {}) {
           })
         : await request(KIS_PAPER_API_CONTRACT.quote.US.path, {
             trId: KIS_PAPER_API_CONTRACT.quote.US.trId,
+            signal: input?.signal,
+            priority: input?.priority ?? (input?.kind === 'quote' ? 10 : 0),
             params: {
               AUTH: '',
               EXCD: descriptor.quoteExchange,
@@ -614,8 +733,37 @@ export function createKisPaperAdapter(options = {}) {
       price,
       at: iso(now()),
       provider: 'KIS Open API paper REST',
+      ...(descriptor.market === 'KR'
+        ? {
+            referencePrice: number(output.stck_sdpr),
+            tickSize: optionalNumber(output.aspr_unit),
+          }
+        : {}),
       approvedForPaper: true,
     };
+    if (input?.tradeId?.startsWith('kis-intraday:')) {
+      const book = realtimeBooks.get(descriptor.displaySymbol);
+      const valid =
+        book &&
+        book.exchange === descriptor.exchange &&
+        book.market === descriptor.market &&
+        now() - Date.parse(book.at) <= maxQuoteAgeMs &&
+        Date.parse(book.at) <= now();
+      if (!valid && input.leg !== 'exit')
+        throw new KisPaperApiError('장중 주문용 실시간 호가가 없습니다.', {
+          code: 'KIS_BOOK_EXPIRED',
+        });
+      if (valid)
+        Object.assign(quote, {
+          executionPolicy: 'intraday-book',
+          bid: book.bid,
+          ask: book.ask,
+          bidSize: book.bidSize,
+          askSize: book.askSize,
+          bookAt: book.at,
+        });
+      else quote.executionPolicy = 'intraday-rest-exit';
+    }
     recentQuotes.set(
       `${descriptor.market}:${descriptor.exchange}:${descriptor.symbol}`,
       {
@@ -626,37 +774,108 @@ export function createKisPaperAdapter(options = {}) {
     return quote;
   }
 
+  // Paper credentials only. The approval key stays in memory and never enters
+  // account JSON, request logs, API responses or the observation archive.
+  async function getRealtimeApproval() {
+    const response = await scheduleRequest(
+      () =>
+        fetchImpl(endpoint('/oauth2/Approval'), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            grant_type: 'client_credentials',
+            appkey: appKey,
+            secretkey: appSecret,
+          }),
+          signal: AbortSignal.timeout(timeoutMs),
+        }),
+      { path: '/oauth2/Approval', method: 'POST' },
+    );
+    const body = await responseJson(response, '/oauth2/Approval');
+    if (!text(body.approval_key))
+      throw new KisPaperApiError('KIS 모의 실시간 인증 실패', {
+        code: 'KIS_WS_AUTH',
+      });
+    return text(body.approval_key);
+  }
+
   async function getMarketStatus(input = {}) {
     const descriptor = instrument(input);
     const observedAt = now();
-    if (descriptor.market !== 'KR')
+    if (descriptor.market !== 'KR') {
+      const session = usSession(observedAt);
+      const minutes = session.orderAllowed
+        ? await marketReaders.getUsMinuteBars({
+            ...input,
+            exchange: descriptor.exchange,
+          })
+        : [];
+      const recent = minutes
+        .filter(
+          (bar) => bar.volume > 0 && usTradingMinuteIsValid(bar.at, now()),
+        )
+        .at(-1);
       return {
         market: descriptor.market,
         exchange: descriptor.exchange,
         sessionDate: dateStamp(observedAt, 'America/New_York'),
-        verified: false,
-        open: false,
-        officialOpenDay: null,
-        regularSession: false,
+        verified:
+          session.verified && (!session.orderAllowed || Boolean(recent)),
+        open: session.orderAllowed && Boolean(recent),
+        officialOpenDay: session.openDay,
+        regularSession: session.orderAllowed,
+        ...(input.includeMinuteBars === true ? { minuteBars: minutes } : {}),
+        sessionStart: iso(session.start),
+        sessionEnd: iso(session.end),
+        calendarSource:
+          'NYSE/Nasdaq published 2026–2028 calendar + current KIS minute',
         checkedAt: iso(observedAt),
-        reason:
-          '미국 거래일·정규장 상태를 KIS 공식 자료로 아직 확인하지 못했습니다.',
+        reason: !session.verified
+          ? '미국 공식 거래일 달력을 갱신해야 합니다.'
+          : !session.orderAllowed
+            ? '미국 정규장 대기 · 개장 시 자동 재평가'
+            : recent
+              ? '미국 정규장·오늘 KIS 체결 확인'
+              : '미국 오늘 체결·시세 확인 중 · 주문 보류',
       };
+    }
 
     const sessionDate = dateStamp(observedAt, 'Asia/Seoul');
+    if (!domesticScheduleSupported)
+      return domesticTradingEvidence(
+        descriptor,
+        input.signal,
+        input.priority ?? (input.kind === 'quote' ? 10 : 0),
+      );
     let calendar = domesticMarketDays.get(sessionDate);
     if (!calendar) {
-      const response = await request(
-        KIS_PAPER_API_CONTRACT.marketSchedule.KR.path,
-        {
-          trId: KIS_PAPER_API_CONTRACT.marketSchedule.KR.trId,
-          params: {
-            BASS_DT: sessionDate,
-            CTX_AREA_FK: '',
-            CTX_AREA_NK: '',
+      let response;
+      try {
+        response = await request(
+          KIS_PAPER_API_CONTRACT.marketSchedule.KR.path,
+          {
+            trId: KIS_PAPER_API_CONTRACT.marketSchedule.KR.trId,
+            signal: input.signal,
+            priority: input.priority ?? (input.kind === 'quote' ? 10 : 0),
+            params: {
+              BASS_DT: sessionDate,
+              CTX_AREA_FK: '',
+              CTX_AREA_NK: '',
+            },
           },
-        },
-      );
+        );
+      } catch (error) {
+        // Some KIS paper accounts reject the real-only holiday TR. A weekday
+        // guess is never evidence: authorize the paper session only from a
+        // recent completed, positive-volume KIS bar stamped with today's date.
+        if (!['EGW02006', 'EGW00213'].includes(error?.code)) throw error;
+        domesticScheduleSupported = false;
+        return domesticTradingEvidence(
+          descriptor,
+          input.signal,
+          input.priority ?? (input.kind === 'quote' ? 10 : 0),
+        );
+      }
       const row = rows(response.body.output).find(
         (item) => text(item.bass_dt) === sessionDate,
       );
@@ -685,12 +904,67 @@ export function createKisPaperAdapter(options = {}) {
       officialOpenDay: calendar.officialOpenDay,
       businessDay: calendar.businessDay,
       regularSession,
+      phase: domesticSession(observedAt).phase,
       checkedAt: iso(observedAt),
       reason: !calendar.officialOpenDay
         ? 'KIS 공식 국내 개장일이 아닙니다.'
         : !regularSession
-          ? '국내 주문 안전 시간 09:05~15:20 밖입니다.'
+          ? '국내 정규장 주문 시간 09:00~15:30 밖입니다.'
           : null,
+    };
+  }
+
+  async function domesticTradingEvidence(descriptor, signal, priority = 0) {
+    const observedAt = now();
+    const sessionDate = dateStamp(observedAt, 'Asia/Seoul');
+    const regularSession = domesticRegularSession(observedAt);
+    const base = {
+      market: 'KR',
+      exchange: descriptor.exchange,
+      sessionDate,
+      officialOpenDay: null,
+      regularSession,
+      phase: domesticSession(observedAt).phase,
+      checkedAt: iso(observedAt),
+      verificationMethod: 'completed-kis-minute',
+    };
+    if (!regularSession)
+      return {
+        ...base,
+        verified: false,
+        open: false,
+        reason:
+          '국내 정규장 주문 시간 09:00~15:30 밖입니다. 모의 서버 휴장일 API는 지원되지 않습니다.',
+      };
+    let evidence = domesticSessionEvidence.get(descriptor.symbol);
+    if (!evidence || observedAt - evidence.checkedAt > 30_000) {
+      const bars = await marketReaders.getDomesticMinuteBars({
+        symbol: descriptor.displaySymbol,
+        signal,
+        priority,
+      });
+      const completed = bars
+        .filter((bar) => {
+          const at = Date.parse(bar.at);
+          return (
+            dateStamp(at, 'Asia/Seoul') === sessionDate &&
+            domesticTradingMinuteIsValid(at, now()) &&
+            bar.volume > 0
+          );
+        })
+        .at(-1);
+      evidence = { checkedAt: now(), at: completed?.at ?? null };
+      domesticSessionEvidence.set(descriptor.symbol, evidence);
+    }
+    const verified = domesticTradingMinuteIsValid(evidence.at, now());
+    return {
+      ...base,
+      verified,
+      open: verified,
+      evidenceAt: evidence.at,
+      reason: verified
+        ? null
+        : '당일 최근 KIS 확정 분봉의 거래를 확인하지 못했습니다.',
     };
   }
 
@@ -761,9 +1035,12 @@ export function createKisPaperAdapter(options = {}) {
       throw new Error(
         '주문은 방금 조회한 동일한 KIS 현재가 시각과 연결되어야 합니다.',
       );
-    if (Math.abs(input.limitPrice - quote.price) > 1e-9)
+    if (
+      Math.abs(input.limitPrice - brokerPaperLimitPrice(quote, input.side)) >
+      1e-9
+    )
       throw new Error(
-        '주문 지정가는 방금 조회한 동일한 KIS 현재가와 일치해야 합니다.',
+        '주문 지정가는 동일한 KIS 현재가와 일치하거나 확인한 호가 단위로 내린 가격이어야 합니다.',
       );
     // One quote authorizes one submission attempt. Consume it before any order
     // request so a timeout or ambiguous response can never reuse the same quote.
@@ -805,6 +1082,38 @@ export function createKisPaperAdapter(options = {}) {
         method: 'POST',
         trId: contract.trId,
         body,
+        beforeSend: () => {
+          const signalExpiresAt = input.riskSnapshot?.signalExpiresAt;
+          if (signalExpiresAt && !(Date.parse(signalExpiresAt) > now()))
+            throw new KisPaperApiError(
+              '호출 대기 중 장중 진입 신호가 만료됐습니다.',
+              { code: 'KIS_SIGNAL_EXPIRED' },
+            );
+          if (domestic && !domesticRegularSession(now()))
+            throw new KisPaperApiError(
+              '국내 정규장 주문 시간이 종료됐습니다.',
+              {
+                code: 'KIS_MARKET_CLOSED',
+              },
+            );
+          if (!domestic && !usSession(now()).orderAllowed)
+            throw new KisPaperApiError('미국 정규장 주문 시간 밖입니다.', {
+              code: 'KIS_MARKET_CLOSED',
+            });
+          if (now() - quote.observedAt > maxQuoteAgeMs)
+            throw new KisPaperApiError(
+              '호출 대기 중 KIS 현재가가 만료됐습니다. 새 시세로 다시 판단해야 합니다.',
+              { code: 'KIS_QUOTE_EXPIRED' },
+            );
+          if (
+            quote.executionPolicy === 'intraday-book' &&
+            now() - Date.parse(quote.bookAt) > maxQuoteAgeMs
+          )
+            throw new KisPaperApiError(
+              '호출 대기 중 장중 호가가 만료됐습니다.',
+              { code: 'KIS_BOOK_EXPIRED' },
+            );
+        },
       });
       const output = rows(response.body.output)[0] ?? {};
       const brokerOrderId = orderId(output);
@@ -919,6 +1228,7 @@ export function createKisPaperAdapter(options = {}) {
         },
         'output1',
         100,
+        input,
       );
       return page.rows.map((row) =>
         brokerOrder(row, { market: 'KR', exchange: 'KRX' }),
@@ -938,6 +1248,7 @@ export function createKisPaperAdapter(options = {}) {
       },
       'output',
       200,
+      input,
     );
     return page.rows.map((row) => brokerOrder(row, descriptor));
   }
@@ -970,14 +1281,16 @@ export function createKisPaperAdapter(options = {}) {
         },
         'output1',
         100,
+        input,
       );
+      const receivedAt = now();
       return page.rows
         .map((row) =>
           execution(
             row,
             { market: 'KR', exchange: 'KRX', symbol: '' },
             null,
-            input.at ?? now(),
+            receivedAt,
           ),
         )
         .filter((item) => item.brokerOrderId && item.quantity > 0);
@@ -1004,9 +1317,42 @@ export function createKisPaperAdapter(options = {}) {
       },
       'output',
       200,
+      input,
     );
+    const receivedAt = now();
+    // Paper KIS has returned HTTP 200 with output: [{}, {}]. That is
+    // different from a valid empty result and cannot prove fills vanished.
+    if (
+      !page.outputPresent ||
+      page.rows.some(
+        (row) =>
+          !orderId(row) ||
+          !/^\d{8}$/.test(text(row.ord_dt)) ||
+          !text(row.pdno ?? row.ovrs_pdno) ||
+          optionalNumber(
+            row.ft_ccld_qty ?? row.tot_ccld_qty ?? row.ccld_qty,
+          ) === null ||
+          number(row.ft_ccld_qty ?? row.tot_ccld_qty ?? row.ccld_qty) < 0 ||
+          (number(row.ft_ccld_qty ?? row.tot_ccld_qty ?? row.ccld_qty) > 0 &&
+            !(
+              number(
+                row.avg_prvs ??
+                  row.avg_ccld_unpr ??
+                  row.ft_ccld_unpr3 ??
+                  row.ccld_unpr,
+              ) > 0
+            )),
+      )
+    )
+      throw new KisPaperApiError(
+        '미국 모의 체결 조회에 불완전한 행이 있습니다.',
+        {
+          code: 'KIS_ACCOUNT_SNAPSHOT_INCOMPLETE',
+          requestPath: KIS_PAPER_API_CONTRACT.executions.US.path,
+        },
+      );
     return page.rows
-      .map((row) => execution(row, descriptor, null, input.at ?? now()))
+      .map((row) => execution(row, descriptor, null, receivedAt))
       .filter((item) => item.brokerOrderId && item.quantity > 0);
   }
 
@@ -1031,8 +1377,20 @@ export function createKisPaperAdapter(options = {}) {
         },
         'output1',
         100,
+        input,
       );
       const summary = page.summary[0] ?? {};
+      const cash =
+        optionalNumber(summary.prvs_rcdl_excc_amt) ??
+        optionalNumber(summary.dnca_tot_amt);
+      if (cash === null)
+        throw new KisPaperApiError(
+          '국내 모의 잔고 응답에 현금 필드가 없습니다.',
+          {
+            code: 'KIS_ACCOUNT_SNAPSHOT_INCOMPLETE',
+            requestPath: KIS_PAPER_API_CONTRACT.balance.KR.path,
+          },
+        );
       return {
         accountId: 'paper-krw',
         market: 'KR',
@@ -1040,7 +1398,7 @@ export function createKisPaperAdapter(options = {}) {
         // The deposit total stays unchanged until settlement after a same-day
         // fill. The provisional settlement amount reflects today's buys and
         // sells, which is the cash basis required for immediate reconciliation.
-        cash: number(summary.prvs_rcdl_excc_amt ?? summary.dnca_tot_amt),
+        cash,
         settlementCostsToday: number(summary.thdt_tlex_amt),
         positions: page.rows
           .map((row) => ({
@@ -1055,7 +1413,8 @@ export function createKisPaperAdapter(options = {}) {
       };
     }
     const pages = [];
-    for (const exchange of ['NASD', 'NYSE', 'AMEX'])
+    for (const exchange of ['NASD', 'NYSE', 'AMEX']) {
+      input.onStep?.(`balance_${exchange}`);
       pages.push({
         exchange,
         page: await paged(
@@ -1071,9 +1430,10 @@ export function createKisPaperAdapter(options = {}) {
           },
           'output1',
           200,
+          input,
         ),
       });
-    const summary = pages[0].page.summary[0] ?? {};
+    }
     const positions = new Map();
     for (const { exchange, page } of pages)
       for (const row of page.rows) {
@@ -1098,14 +1458,66 @@ export function createKisPaperAdapter(options = {}) {
           );
         positions.set(position.symbol, previous ?? position);
       }
+    input.onStep?.('buying_power');
+    const buyingPower = await getBuyingPower({
+      symbol: 'AAPL',
+      exchange: 'NASD',
+      price: 1,
+      signal: input.signal,
+      priority: input.priority,
+    });
+    // The paper position endpoint has no cash field. KIS reports the simulated
+    // cash budget through buying power; include reserved unfilled buys once.
+    const reserved = (input.openOrders ?? [])
+      .filter((o) => o.side === 'buy')
+      .reduce((sum, o) => sum + o.remainingQuantity * o.limitPrice, 0);
+    if (!Number.isFinite(reserved))
+      throw new KisPaperApiError(
+        '미국 미체결 주문의 예약금액을 확인할 수 없습니다.',
+        { code: 'KIS_CASH_UNKNOWN' },
+      );
     return {
       accountId: 'paper-usd',
       market: 'US',
       currency: 'USD',
-      cash: number(
-        summary.frcr_dncl_amt_2 ?? summary.frcr_dncl_amt ?? summary.cash,
-      ),
+      cash: buyingPower.available + reserved,
+      cashBasis: 'paper-buying-power',
+      buyingPower: buyingPower.available,
+      exchangeRate: buyingPower.exchangeRate,
       positions: [...positions.values()],
+      checkedAt: iso(now()),
+    };
+  }
+
+  async function getBuyingPower(input) {
+    const descriptor = instrument({ ...input, market: 'US' });
+    const response = await request(KIS_PAPER_API_CONTRACT.buyingPower.path, {
+      trId: KIS_PAPER_API_CONTRACT.buyingPower.trId,
+      signal: input.signal,
+      priority: input.priority ?? 5,
+      params: {
+        CANO: account,
+        ACNT_PRDT_CD: accountProductCode,
+        OVRS_EXCG_CD: descriptor.exchange,
+        OVRS_ORD_UNPR: String(input.price ?? 1),
+        ITEM_CD: descriptor.symbol,
+      },
+    });
+    const output = rows(response.body.output)[0] ?? {};
+    const available = optionalNumber(output.ovrs_ord_psbl_amt);
+    if (
+      text(output.tr_crcy_cd) !== 'USD' ||
+      available === null ||
+      available < 0
+    )
+      throw new KisPaperApiError(
+        '미국 모의 주문가능금액을 확인하지 못했습니다.',
+        { code: 'KIS_CASH_UNKNOWN' },
+      );
+    return {
+      available,
+      currency: 'USD',
+      exchangeRate: optionalNumber(output.exrt),
       checkedAt: iso(now()),
     };
   }
@@ -1123,11 +1535,11 @@ export function createKisPaperAdapter(options = {}) {
       listOpenOrders(input),
       listExecutions(input),
     ]);
-    const open = openOrders.find(
-      (item) => item.brokerOrderId === text(input.brokerOrderId),
+    const open = openOrders.find((item) =>
+      sameBrokerOrderId(item.brokerOrderId, input.brokerOrderId),
     );
-    const fills = executions.filter(
-      (item) => item.brokerOrderId === text(input.brokerOrderId),
+    const fills = executions.filter((item) =>
+      sameBrokerOrderId(item.brokerOrderId, input.brokerOrderId),
     );
     if (open) return { status: 'open', order: open, executions: fills };
     if (fills.length) return { status: 'filled_or_closed', executions: fills };
@@ -1153,15 +1565,32 @@ export function createKisPaperAdapter(options = {}) {
 
   return Object.freeze({
     id: KIS_PAPER_ADAPTER_ID,
+    ...marketReaders,
     environment: 'paper',
     liveExecution: false,
     baseUrl: KIS_PAPER_BASE_URL,
     contractVerifiedAt: KIS_PAPER_API_CONTRACT.verifiedAt,
     health,
     getQuote,
+    getRealtimeApproval,
+    setRealtimeBook(tick) {
+      if (
+        tick.kind !== 'book' ||
+        tick.provider !== 'KIS paper WebSocket' ||
+        !(tick.bid > 0 && tick.ask >= tick.bid) ||
+        !Number.isFinite(Date.parse(tick.at)) ||
+        Date.parse(tick.at) > now() ||
+        now() - Date.parse(tick.at) > maxQuoteAgeMs
+      )
+        return;
+      realtimeBooks.set(tick.symbol, { ...tick });
+      if (realtimeBooks.size > 40)
+        realtimeBooks.delete(realtimeBooks.keys().next().value);
+    },
     getMarketStatus,
     getRecentDomesticMinute,
     getAccount,
+    getBuyingPower,
     submitOrder,
     cancelOrder,
     getOrderByClientId,
@@ -1211,13 +1640,15 @@ export function createKisPaperReadinessProbe(options = {}) {
       return readiness;
     }
     try {
-      for (const item of validationInstruments) await adapter.getQuote(item);
+      for (const item of validationInstruments)
+        await adapter.getQuote({ ...item, priority: 5 });
       readiness.approvedMarketData = validationInstruments.length > 0;
       readiness.marketDataErrorCode = null;
     } catch (error) {
       readiness.approvedMarketData = false;
       readiness.marketDataErrorCode = kisPaperFailureCode(error);
     }
+    readiness.checkedAt = iso(now());
     return readiness;
   };
 }

@@ -57,6 +57,8 @@ export function marketFeatures(bars, price) {
     // The long trend line needs its full window; a short history is unknown,
     // not a trend.
     sma200: closes.length >= 200 ? mean(closes.slice(-200)) : null,
+    previousSma200: closes.length >= 201 ? mean(closes.slice(-201, -1)) : null,
+    previousClose: closes.at(-2),
     priorSma20: mean(closes.slice(-25, -5)),
     atr14,
     atrPct: atr14 ? (atr14 / price) * 100 : null,

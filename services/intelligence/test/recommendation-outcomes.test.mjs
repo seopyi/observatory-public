@@ -66,6 +66,7 @@ test('future completed minutes close a target and record R', () => {
   assert.equal(row.outcome.exitKind, 'target');
   assert.equal(row.outcome.r, 2);
   assert.equal(row.outcome.observedBars, 1);
+  assert.equal(row.outcome.closedAt, new Date(at + 120_000).toISOString());
 });
 
 test('a gap through the stop uses the worse open', () => {
@@ -79,15 +80,20 @@ test('a gap through the stop uses the worse open', () => {
   assert.equal(row.outcome.r, -2);
 });
 
-test('a one-minute bar touching both levels is excluded as ambiguous', () => {
+test('a one-minute bar touching both levels keeps the conservative stop-first loss', () => {
   const row = recommendation();
   updateRecommendationOutcomes(
     { recommendations: [row] },
     [instrument([bar(1, { high: 111, low: 94 })])],
     at + 120_000,
   );
-  assert.equal(row.outcome.status, 'ambiguous');
-  assert.equal(row.outcome.r, null);
+  assert.equal(row.outcome.status, 'closed');
+  assert.equal(row.outcome.intrabarAmbiguous, true);
+  assert.equal(row.outcome.r, -1);
+  const summary = summarizeRecommendationOutcomes([row]);
+  assert.equal(summary.count, 1);
+  assert.equal(summary.ambiguous, 1);
+  assert.equal(summary.averageR, -1);
 });
 
 test('summaries separate user choices and never treat open rows as results', () => {
@@ -125,13 +131,13 @@ test('promotion uses only frozen rows from completed calendar windows', () => {
         createdAt: `2026-${month}-15T01:00:00.000Z`,
         marketAt: `2026-${month}-${day}T01:00:00.000Z`,
         evaluation: {
-          policyVersion: 'hybrid-forward-v3',
-          decisionPolicyVersion: 'hybrid-shadow-v3',
+          policyVersion: 'hybrid-forward-v6',
+          decisionPolicyVersion: 'hybrid-shadow-v6',
           configurationKey: 'config-a',
           window,
           windowBasis: 'exchange_session',
           marketTimeZone: 'Asia/Seoul',
-          cohortKey: 'hybrid-forward-v3:config-a:KR',
+          cohortKey: 'hybrid-forward-v6:config-a:KR',
           cohortStartedAt: '2026-06-20T00:00:00.000Z',
           eligibleFromWindow: '2026-07',
           fullWindowEligible: true,
@@ -142,18 +148,19 @@ test('promotion uses only frozen rows from completed calendar windows', () => {
       row.outcome.closedAt = `2026-${month}-15T02:00:00.000Z`;
       row.outcome.exitMarketPrice = 100 + r * 5;
       row.outcome.r = r;
+      row.outcome.excessReturn = r * 0.05 - 0.01;
       rows.push(row);
     }
   }
   const currentWindow = recommendation({
     evaluation: {
-      policyVersion: 'hybrid-forward-v3',
-      decisionPolicyVersion: 'hybrid-shadow-v3',
+      policyVersion: 'hybrid-forward-v6',
+      decisionPolicyVersion: 'hybrid-shadow-v6',
       configurationKey: 'config-a',
       window: '2026-09',
       windowBasis: 'exchange_session',
       marketTimeZone: 'Asia/Seoul',
-      cohortKey: 'hybrid-forward-v3:config-a:KR',
+      cohortKey: 'hybrid-forward-v6:config-a:KR',
       cohortStartedAt: '2026-06-20T00:00:00.000Z',
       eligibleFromWindow: '2026-07',
       fullWindowEligible: true,
@@ -167,13 +174,13 @@ test('promotion uses only frozen rows from completed calendar windows', () => {
   rows.push(currentWindow);
   const otherConfiguration = recommendation({
     evaluation: {
-      policyVersion: 'hybrid-forward-v3',
-      decisionPolicyVersion: 'hybrid-shadow-v3',
+      policyVersion: 'hybrid-forward-v6',
+      decisionPolicyVersion: 'hybrid-shadow-v6',
       configurationKey: 'config-b',
       window: '2026-08',
       windowBasis: 'exchange_session',
       marketTimeZone: 'Asia/Seoul',
-      cohortKey: 'hybrid-forward-v3:config-b:KR',
+      cohortKey: 'hybrid-forward-v6:config-b:KR',
       cohortStartedAt: '2026-07-20T00:00:00.000Z',
       eligibleFromWindow: '2026-08',
       fullWindowEligible: true,
@@ -213,13 +220,13 @@ test('monthly stability stays hidden until six completed months, 400 trades and 
       const row = recommendation({
         regimeCode: index % 2 ? 'TREND_UP' : 'SIDEWAYS',
         evaluation: {
-          policyVersion: 'hybrid-forward-v3',
-          decisionPolicyVersion: 'hybrid-shadow-v3',
+          policyVersion: 'hybrid-forward-v6',
+          decisionPolicyVersion: 'hybrid-shadow-v6',
           configurationKey: 'config-a',
           window,
           windowBasis: 'exchange_session',
           marketTimeZone: 'Asia/Seoul',
-          cohortKey: 'hybrid-forward-v3:config-a:KR',
+          cohortKey: 'hybrid-forward-v6:config-a:KR',
           cohortStartedAt: '2025-12-20T00:00:00.000Z',
           eligibleFromWindow: '2026-01',
           fullWindowEligible: true,
@@ -253,13 +260,13 @@ test('monthly stability stays hidden until six completed months, 400 trades and 
 test('a partial cohort-start month never counts as a completed promotion window', () => {
   const row = recommendation({
     evaluation: {
-      policyVersion: 'hybrid-forward-v3',
-      decisionPolicyVersion: 'hybrid-shadow-v3',
+      policyVersion: 'hybrid-forward-v6',
+      decisionPolicyVersion: 'hybrid-shadow-v6',
       configurationKey: 'config-a',
       window: '2026-08',
       windowBasis: 'exchange_session',
       marketTimeZone: 'Asia/Seoul',
-      cohortKey: 'hybrid-forward-v3:config-a:KR',
+      cohortKey: 'hybrid-forward-v6:config-a:KR',
       cohortStartedAt: '2026-08-20T00:00:00.000Z',
       eligibleFromWindow: '2026-09',
       fullWindowEligible: false,
@@ -288,13 +295,13 @@ test('promotion evidence cannot be borrowed across Korean and US markets', () =>
       const row = recommendation({
         market,
         evaluation: {
-          policyVersion: 'hybrid-forward-v3',
-          decisionPolicyVersion: 'hybrid-shadow-v3',
+          policyVersion: 'hybrid-forward-v6',
+          decisionPolicyVersion: 'hybrid-shadow-v6',
           configurationKey: 'config-a',
           window: index < 50 ? '2026-07' : '2026-08',
           windowBasis: 'exchange_session',
           marketTimeZone: market === '한국' ? 'Asia/Seoul' : 'America/New_York',
-          cohortKey: `hybrid-forward-v3:config-a:${market === '한국' ? 'KR' : 'US'}`,
+          cohortKey: `hybrid-forward-v6:config-a:${market === '한국' ? 'KR' : 'US'}`,
           cohortStartedAt: '2026-06-20T00:00:00.000Z',
           eligibleFromWindow: '2026-07',
           fullWindowEligible: true,
@@ -542,13 +549,13 @@ test('rows tracked before coverage existed stay unknown and out of the statistic
 
 test('signals bunched into two entry sessions cannot pass on their point estimate', () => {
   const evaluation = (window) => ({
-    policyVersion: 'hybrid-forward-v3',
-    decisionPolicyVersion: 'hybrid-shadow-v3',
+    policyVersion: 'hybrid-forward-v6',
+    decisionPolicyVersion: 'hybrid-shadow-v6',
     configurationKey: 'config-a',
     window,
     windowBasis: 'exchange_session',
     marketTimeZone: 'Asia/Seoul',
-    cohortKey: 'hybrid-forward-v3:config-a:KR',
+    cohortKey: 'hybrid-forward-v6:config-a:KR',
     cohortStartedAt: '2026-06-20T00:00:00.000Z',
     eligibleFromWindow: '2026-07',
     fullWindowEligible: true,
@@ -571,6 +578,7 @@ test('signals bunched into two entry sessions cannot pass on their point estimat
         row.outcome.closedAt = `2026-${month}-20T02:00:00.000Z`;
         row.outcome.exitMarketPrice = 100 + r * 5;
         row.outcome.r = r;
+        row.outcome.excessReturn = r * 0.05 - 0.01;
         rows.push(row);
       }
     return summarizeRecommendationOutcomes(
@@ -591,6 +599,423 @@ test('signals bunched into two entry sessions cannot pass on their point estimat
   assert.equal(bunched.eligible, false);
   assert.deepEqual(
     bunched.checks.filter((check) => !check.passed).map((check) => check.id),
-    ['averageRLow95'],
+    ['averageRLow95', 'averageRLowT3'],
   );
+});
+
+// v4: the forward record fills where the automated ledger would, and every
+// trade is measured against its index over the minutes it was held.
+const awaiting = (patch = {}) =>
+  recommendation({
+    policyVersion: 'hybrid-shadow-v6',
+    evaluation: { configurationKey: 'config-a' },
+    outcome: {
+      status: 'awaiting_entry',
+      intendedPlan: plan,
+      plan: null,
+      entryDeadline: new Date(at + 5 * 60_000).toISOString(),
+      maxHoldingDays: 10,
+      benchmarkSymbol: '^KS11',
+      lastBarAt: null,
+      maxFavorableR: 0,
+      maxAdverseR: 0,
+      observedBars: 0,
+    },
+    ...patch,
+  });
+const routed = (route = 'REVIEW', strategyId = 'breakout') => ({
+  assessment: {
+    decisionRoute: {
+      route,
+      strategyId,
+      policyVersion: 'hybrid-shadow-v6',
+      configurationKey: 'config-a',
+    },
+  },
+});
+const index = (bars) => ({
+  symbol: '^KS11',
+  price: 1000,
+  at: new Date(at).toISOString(),
+  intraday: { oneMinute: bars },
+});
+
+test('revalidation fills at the current observation and cannot profit from earlier bars', () => {
+  const row = awaiting();
+  const state = { recommendations: [row] };
+  updateRecommendationOutcomes(
+    state,
+    [
+      instrument(
+        [
+          bar(1, { open: 102, high: 103, low: 101, close: 102 }),
+          bar(2, { high: 113 }),
+        ],
+        { ...routed(), price: 104 },
+      ),
+    ],
+    at + 180_000,
+  );
+  assert.equal(row.outcome.filledAt, new Date(at + 180_000).toISOString());
+  assert.equal(row.outcome.plan.entryPrice, 104);
+  assert.ok(Math.abs(row.outcome.plan.initialRisk - 5.2) < 1e-9);
+  assert.equal(row.outcome.status, 'open');
+  assert.equal(row.outcome.observedBars, 0);
+  updateRecommendationOutcomes(
+    state,
+    [
+      instrument([bar(4, { high: 120 })], {
+        ...routed(),
+        at: new Date(at + 300_000).toISOString(),
+      }),
+    ],
+    at + 300_000,
+  );
+  assert.equal(row.outcome.status, 'closed');
+  assert.equal(row.outcome.exitKind, 'target');
+  assert.ok(Math.abs(row.outcome.r - 2) < 1e-9);
+  assert.equal(
+    row.outcome.maxHoldingAt,
+    new Date(at + 180_000 + 10 * 86_400_000).toISOString(),
+  );
+});
+
+test('a signal gone by the next minute, or with no next minute, is never filled', () => {
+  const lapsed = awaiting();
+  updateRecommendationOutcomes(
+    { recommendations: [lapsed] },
+    [instrument([bar(1, { open: 102, high: 103 })], routed('WATCH'))],
+    at + 120_000,
+  );
+  assert.equal(lapsed.outcome.status, 'unfilled');
+  assert.equal(lapsed.outcome.exitKind, 'signal_lapsed');
+
+  const silent = awaiting();
+  const state = { recommendations: [silent] };
+  updateRecommendationOutcomes(state, [instrument([], routed())], at + 120_000);
+  assert.equal(silent.outcome.status, 'awaiting_entry');
+  updateRecommendationOutcomes(state, [instrument([], routed())], at + 300_000);
+  assert.equal(silent.outcome.status, 'unfilled');
+  assert.equal(silent.outcome.exitKind, 'no_next_minute');
+
+  const result = summarizeRecommendationOutcomes([lapsed, silent]);
+  assert.equal(result.count, 0);
+  assert.equal(result.unfilled, 2);
+});
+
+test('the index over the same minutes is taken off the trade', () => {
+  const row = awaiting();
+  const state = {
+    recommendations: [row],
+    benchmarks: [
+      index([
+        bar(2, { open: 1000, close: 1001 }),
+        bar(3, { open: 1020, close: 1020 }),
+      ]),
+    ],
+  };
+  updateRecommendationOutcomes(
+    state,
+    [
+      instrument([bar(1, { open: 102, high: 103, low: 101, close: 102 })], {
+        ...routed(),
+        price: 102,
+      }),
+    ],
+    at + 120_000,
+  );
+  updateRecommendationOutcomes(
+    state,
+    [
+      instrument([bar(3, { high: 113 })], {
+        ...routed(),
+        at: new Date(at + 240_000).toISOString(),
+      }),
+    ],
+    at + 240_000,
+  );
+  assert.equal(row.outcome.benchmark.entryLevel, 1000);
+  assert.equal(row.outcome.benchmark.exitLevel, 1020);
+  // +10% on the trade (2 R of a 5% stop) against +2% on the index.
+  assert.ok(Math.abs(row.outcome.excessReturn - 0.08) < 1e-9);
+});
+
+test('an index level older than fifteen minutes is not used', () => {
+  const row = awaiting();
+  const state = {
+    recommendations: [row],
+    benchmarks: [
+      {
+        ...index([bar(-30, { open: 1000, close: 1000 })]),
+        at: new Date(at - 30 * 60_000).toISOString(),
+      },
+    ],
+  };
+  updateRecommendationOutcomes(
+    state,
+    [
+      instrument(
+        [
+          bar(1, { open: 102, high: 103, low: 101, close: 102 }),
+          bar(2, { high: 113 }),
+        ],
+        routed(),
+      ),
+    ],
+    at + 180_000,
+  );
+  updateRecommendationOutcomes(
+    state,
+    [
+      instrument([bar(4, { high: 113 })], {
+        at: new Date(at + 300_000).toISOString(),
+      }),
+    ],
+    at + 300_000,
+  );
+  assert.equal(row.outcome.status, 'closed');
+  assert.equal(row.outcome.benchmark.entryLevel, null);
+  assert.equal(row.outcome.excessReturn, null);
+});
+
+test('positive R that trails the index, or lacks the comparison, is not promoted', () => {
+  const build = (excess) => {
+    const rows = [];
+    for (const [window, month] of [
+      ['2026-07', '07'],
+      ['2026-08', '08'],
+    ])
+      for (let item = 0; item < 100; item += 1) {
+        const r = item < 60 ? 1 : -0.5;
+        const row = recommendation({
+          sessionDate: `2026-${month}-s${item}`,
+          evaluation: {
+            policyVersion: 'hybrid-forward-v6',
+            decisionPolicyVersion: 'hybrid-shadow-v6',
+            configurationKey: 'config-a',
+            window,
+            windowBasis: 'exchange_session',
+            marketTimeZone: 'Asia/Seoul',
+            cohortKey: 'hybrid-forward-v6:config-a:KR',
+            cohortStartedAt: '2026-06-20T00:00:00.000Z',
+            eligibleFromWindow: '2026-07',
+            fullWindowEligible: true,
+            frozenAtCreation: true,
+          },
+        });
+        row.outcome.status = 'closed';
+        row.outcome.closedAt = `2026-${month}-15T02:00:00.000Z`;
+        row.outcome.exitMarketPrice = 100 + r * 5;
+        row.outcome.r = r;
+        row.outcome.excessReturn = excess(item);
+        rows.push(row);
+      }
+    return summarizeRecommendationOutcomes(
+      rows,
+      Date.parse('2026-09-26T00:00:00Z'),
+      'config-a',
+    ).promotionByStrategy['breakout:KR'];
+  };
+  const failed = (evidence) =>
+    evidence.checks.filter((check) => !check.passed).map((check) => check.id);
+
+  assert.equal(build(() => 0.004).eligible, true);
+  // The index rose more than the picks did over the same minutes.
+  assert.deepEqual(failed(build(() => -0.004)), ['benchmarkExcess']);
+  // Twenty-two of two hundred without a comparison is more than one in ten;
+  // twenty is exactly one in ten and still passes.
+  assert.deepEqual(failed(build((item) => (item < 11 ? null : 0.004))), [
+    'benchmarkExcess',
+  ]);
+  assert.equal(build((item) => (item < 10 ? null : 0.004)).eligible, true);
+});
+
+test('future, unfinished and malformed minutes never change a measured outcome', () => {
+  const row = recommendation();
+  updateRecommendationOutcomes(
+    { recommendations: [row] },
+    [
+      instrument([
+        bar(2, { high: 111 }),
+        bar(3, { low: 94 }),
+        bar(1, { high: 90 }),
+      ]),
+    ],
+    at + 150_000,
+  );
+  assert.equal(row.outcome.status, 'open');
+  assert.equal(row.outcome.observedBars, 0);
+  assert.equal(row.outcome.lastBarAt, null);
+});
+
+test('a gap through the stop precedes a recovery to the target', () => {
+  const row = recommendation();
+  updateRecommendationOutcomes(
+    { recommendations: [row] },
+    [instrument([bar(1, { open: 90, low: 89, high: 111 })])],
+    at + 120_000,
+  );
+  assert.equal(row.outcome.r, -2);
+  assert.equal(row.outcome.exitKind, 'stop');
+  assert.equal(row.outcome.intrabarAmbiguous, undefined);
+});
+
+test('a target already crossed at the open precedes the later stop', () => {
+  const row = recommendation();
+  updateRecommendationOutcomes(
+    { recommendations: [row] },
+    [instrument([bar(1, { open: 112, low: 94, high: 113 })])],
+    at + 120_000,
+  );
+  assert.equal(row.outcome.r, 2);
+  assert.equal(row.outcome.intrabarAmbiguous, undefined);
+});
+
+test('double-cost stress charges buy and sell slippage, both fees and sell tax', () => {
+  const row = recommendation();
+  row.outcome.plan = {
+    entryMarketPrice: 100,
+    entryPrice: 101,
+    stopPrice: 96,
+    initialRisk: 5,
+    targetPrice: 111,
+    cost: { slippageBps: 100, feeBps: 10, sellTaxBps: 20 },
+  };
+  row.outcome.status = 'closed';
+  row.outcome.exitMarketPrice = 110;
+  row.outcome.r = (108.9 - 101 - 0.101 - 0.3267) / 5;
+  const summary = summarizeRecommendationOutcomes([row]);
+  assert.ok(
+    Math.abs(summary.doubleCostTotalR - (107.8 - 102 - 0.204 - 0.6468) / 5) <
+      1e-10,
+  );
+  delete row.outcome.plan.entryMarketPrice;
+  assert.ok(
+    Math.abs(
+      summarizeRecommendationOutcomes([row]).doubleCostTotalR -
+        summary.doubleCostTotalR,
+    ) < 1e-10,
+  );
+});
+
+test('a changed strategy policy or configuration cannot fill the old forward sample', () => {
+  for (const patch of [
+    { configurationKey: 'config-b' },
+    { policyVersion: 'hybrid-shadow-v4' },
+  ]) {
+    const row = awaiting();
+    const latest = routed();
+    Object.assign(latest.assessment.decisionRoute, patch);
+    updateRecommendationOutcomes(
+      { recommendations: [row] },
+      [instrument([bar(1)], latest)],
+      at + 120_000,
+    );
+    assert.equal(row.outcome.status, 'unfilled');
+    assert.equal(row.outcome.exitKind, 'signal_lapsed');
+  }
+});
+
+test('max-holding exits require an actual fresh quote at or after the deadline', () => {
+  for (const quoteAt of [at + 60_000, at + 5 * 60_000 + 1]) {
+    const row = recommendation();
+    row.outcome.maxHoldingAt = new Date(at + 120_000).toISOString();
+    updateRecommendationOutcomes(
+      { recommendations: [row] },
+      [instrument([], { at: new Date(quoteAt).toISOString() })],
+      at + 5 * 60_000,
+    );
+    assert.equal(row.outcome.status, 'open');
+  }
+  const row = recommendation();
+  row.outcome.maxHoldingAt = new Date(at + 120_000).toISOString();
+  updateRecommendationOutcomes(
+    { recommendations: [row] },
+    [instrument([])],
+    at + 120_000,
+  );
+  assert.equal(row.outcome.exitKind, 'max_holding');
+});
+
+test('a delayed recommendation quote fills only after creation, and coverage starts at its fill', () => {
+  const row = awaiting({ createdAt: new Date(at + 90_000).toISOString() });
+  updateRecommendationOutcomes(
+    { recommendations: [row] },
+    [
+      instrument([bar(1, { low: 94 }), bar(2)], {
+        ...routed(),
+        ...krxSession('2026-09-26'),
+      }),
+    ],
+    at + 180_000,
+  );
+  assert.equal(row.outcome.filledAt, new Date(at + 180_000).toISOString());
+  assert.equal(row.outcome.status, 'open');
+  assert.equal(row.outcome.observedBars, 0);
+  assert.equal(row.outcome.coverage.status, 'complete');
+});
+
+test('unwatched or unresolved filled outcomes cannot be cherry-picked out of promotion', () => {
+  const evaluation = {
+    policyVersion: 'hybrid-forward-v6',
+    decisionPolicyVersion: 'hybrid-shadow-v6',
+    configurationKey: 'config-a',
+    window: '2026-08',
+    windowBasis: 'exchange_session',
+    marketTimeZone: 'Asia/Seoul',
+    cohortKey: 'hybrid-forward-v6:config-a:KR',
+    cohortStartedAt: '2026-06-20T00:00:00.000Z',
+    eligibleFromWindow: '2026-07',
+    fullWindowEligible: true,
+    frozenAtCreation: true,
+  };
+  const measured = recommendation({ evaluation });
+  Object.assign(measured.outcome, {
+    status: 'closed',
+    r: 1,
+    exitMarketPrice: 105,
+  });
+  for (const patch of [
+    {
+      status: 'closed',
+      r: -2,
+      exitMarketPrice: 90,
+      coverage: { status: 'unknown' },
+    },
+    {
+      status: 'closed',
+      r: -2,
+      exitMarketPrice: 90,
+      coverage: { status: 'pending' },
+    },
+    { status: 'open' },
+    { status: 'ambiguous', r: null },
+    { status: 'closed', r: Infinity, exitMarketPrice: 105 },
+    { status: 'closed', r: 2, exitMarketPrice: null },
+  ]) {
+    const unmeasured = recommendation({ evaluation });
+    Object.assign(unmeasured.outcome, patch);
+    const evidence = summarizeRecommendationOutcomes(
+      [measured, unmeasured],
+      at,
+      'config-a',
+    ).promotionByStrategy['breakout:KR'];
+    assert.equal(evidence.allFilledOutcomesMeasured, false);
+    assert.equal(evidence.unmeasuredOutcomes, 1);
+    assert.equal(evidence.eligible, false);
+    assert.equal(
+      evidence.checks.find((check) => check.id === 'outcomeIntegrity').passed,
+      false,
+    );
+  }
+  const older = recommendation({
+    evaluation: { ...evaluation, policyVersion: 'hybrid-forward-v4' },
+  });
+  const evidence = summarizeRecommendationOutcomes(
+    [measured, older],
+    at,
+    'config-a',
+  ).promotionByStrategy['breakout:KR'];
+  assert.equal(evidence.allFilledOutcomesMeasured, true);
+  assert.equal(evidence.unmeasuredOutcomes, 0);
 });

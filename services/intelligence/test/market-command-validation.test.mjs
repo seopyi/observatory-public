@@ -9,6 +9,42 @@ import {
 
 const requestId = '123e4567-e89b-42d3-a456-426614174000';
 
+void test('strategy candidate commands are narrow and idempotently signed', () => {
+  const command = {
+    action: 'strategy_propose',
+    requestId,
+    config: { minVolumeRatio: 1.4, maxAtrPct: 8 },
+  };
+  assert.equal(validateMarketTradingCommand(command), command);
+  assert.equal(
+    marketTradingCommandSignature(command),
+    marketTradingCommandSignature({
+      ...command,
+      config: { maxAtrPct: 8, minVolumeRatio: 1.4 },
+    }),
+  );
+  const apply = {
+    action: 'strategy_apply',
+    requestId,
+    proposalId: 'strategy-123e4567-e89b-42d3-a456-426614174000',
+  };
+  assert.doesNotThrow(() => validateMarketTradingCommand(apply));
+  assert.notEqual(
+    marketTradingCommandSignature(apply),
+    marketTradingCommandSignature({
+      ...apply,
+      proposalId: 'strategy-123e4567-e89b-42d3-a456-426614174001',
+    }),
+  );
+  for (const invalid of [
+    { ...apply, config: { minVolumeRatio: 1.4 } },
+    { ...apply, proposalId: '' },
+    { ...command, eligible: true },
+    { ...command, config: [] },
+  ])
+    assert.throws(() => validateMarketTradingCommand(invalid));
+});
+
 void test('market command API accepts the exact review shape', () => {
   const command = {
     action: 'review',

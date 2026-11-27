@@ -30,6 +30,253 @@ export type TradingConfig = {
   slippageBps: number;
 };
 
+export type EventFact = {
+  metric: string;
+  value: number;
+  role: 'actual' | 'consensus' | 'previous';
+  unit: string;
+  period: string;
+  scope: string;
+  publishedAt: string;
+  knownAt: string;
+  sourceUrl: string;
+  evidence: string;
+  provider: string;
+  method: string;
+};
+export type EventComparison = {
+  previous?: EventFact | null;
+  revisionPct?: number | null;
+  metric: string;
+  status: string;
+  actual: EventFact | null;
+  consensus: EventFact | null;
+  surprisePct: number | null;
+};
+export type NewsWeights = {
+  trust: number;
+  materiality: number;
+  freshness: number;
+  reaction: number;
+};
+export type NewsEvidence = {
+  policyVersion: string;
+  assessedAt: string;
+  mode: 'shadow';
+  automaticPromotion: false;
+  scoreMeaning: string;
+  eventCount: number;
+  verifiedEvents: number;
+  ignoredRumors: number;
+  informative: boolean;
+  models: Array<{
+    id: string;
+    label: string;
+    weights: NewsWeights;
+    researchEntryAllowed: boolean;
+    score: number | null;
+    selectedEventId: string | null;
+    reasons: string[];
+  }>;
+  events: Array<{
+    id: string;
+    direction: string;
+    ageHours: number | null;
+    complete: boolean;
+    extended: boolean;
+    components: {
+      trust: number;
+      materiality: number | null;
+      freshness: number | null;
+      reaction: number | null;
+    };
+    reasons: string[];
+    scores: Array<{ id: string; score: number | null }>;
+    duplicateBoost: 0;
+    positiveEligible: boolean;
+  }>;
+};
+export type EventIntelligence = {
+  policyVersion: string;
+  assessedAt: string;
+  status: 'clear' | 'blocked' | 'unknown' | 'hold' | 'review';
+  entryAllowed: boolean;
+  researchEntryAllowed: boolean;
+  positiveCandidateCount: number;
+  reasons: string[];
+  positionAction: string;
+  positionReason: string;
+  automaticPositiveEntry: false;
+  newsEvidence?: NewsEvidence;
+  coverage: Array<{
+    sourceId: string;
+    role: string;
+    countryCode: string;
+    symbol?: string;
+    status: string;
+    checkedAt: string | null;
+  }>;
+  upcoming: Array<{
+    id: string;
+    title: string;
+    startsAt: string;
+    timeCertainty: string;
+    category?: 'macro' | 'earnings';
+    url: string | null;
+    windowStart: string;
+    windowEnd: string;
+    active: boolean;
+    symbol?: string;
+  }>;
+  events: Array<{
+    id: string;
+    title: string;
+    category: string;
+    trust: string;
+    url: string | null;
+    publishedAt: string | null;
+    publishedTimeKnown: boolean;
+    firstSeenAt: string;
+    duplicateCount: number;
+    comparisons: EventComparison[];
+    materiality: {
+      contractRevenuePct: { value: number } | null;
+      dilutionPct: { value: number } | null;
+    };
+    reaction: {
+      status: string;
+      priceChangePct: number | null;
+      volumeRatio: number | null;
+      extensionAtr: number | null;
+    };
+    proposals: Array<EventFact & { requiresReview: true }>;
+    extractionStatus: string | null;
+  }>;
+};
+
+export type EarningsEvidence = {
+  mode: 'observation';
+  automaticPositiveEntry: false;
+  providers: Array<{
+    sourceId: string;
+    label: string;
+    status: string;
+    checkedAt: string | null;
+    connectedSymbols: number;
+    noDataSymbols: number;
+    unavailableSymbols: number;
+    refreshSeconds: number;
+  }>;
+  coverage: Array<{
+    sourceId: string;
+    symbol: string;
+    kind: string;
+    status: string;
+    checkedAt: string;
+    reason: string | null;
+  }>;
+  rows: Array<{
+    id: string;
+    sourceId: string;
+    symbol: string;
+    kind: 'schedule' | 'forecast';
+    knownAt: string;
+    status: string;
+    sourceUrl?: string;
+    provider?: string;
+    startsAt?: string | null;
+    date?: string | null;
+    timeCertainty?: string;
+    forecasts: Array<{
+      metric: string;
+      periodLabel: string;
+      periodEndMonth: string;
+      value: number;
+      unit: string;
+      analysts?: number;
+      comparisonEligible: false;
+      reason: string;
+    }>;
+  }>;
+};
+export type EventStudy = {
+  policyVersion: string;
+  mode: 'shadow';
+  totalPairs: number;
+  measuredPairs: number;
+  pendingPairs: number;
+  unmeasuredPairs: number;
+  skippedEntries: number;
+  startedAt: string | null;
+  updatedAt: string | null;
+  baseline: {
+    trades: number;
+    cumulativeR: number;
+    doubleCostR: number;
+    maxDrawdownR: number;
+  };
+  events: {
+    trades: number;
+    cumulativeR: number;
+    doubleCostR: number;
+    maxDrawdownR: number;
+  };
+  difference: {
+    average: number | null;
+    lowerT3: number | null;
+    independentDays: number;
+  };
+  doubleCostDifference: number;
+  verdict: string;
+  reasons: string[];
+  automaticPromotion: false;
+  newsModels?: {
+    policyVersion: string;
+    scoreMeaning: string;
+    automaticPromotion: false;
+    models: Array<{
+      id: string;
+      label: string;
+      weights: NewsWeights;
+      totalPairs: number;
+      measuredPairs: number;
+      informativePairs: number;
+      completedInformativePairs: number;
+      pendingPairs: number;
+      unmeasuredPairs: number;
+      skippedEntries: number;
+      trades: number;
+      cumulativeR: number;
+      doubleCostR: number;
+      maxDrawdownR: number;
+      averageDifferenceR: number | null;
+      completedDifference: {
+        average: number | null;
+        lowerT3: number | null;
+        independentDays: number;
+      };
+      completedEventDifference: {
+        average: number | null;
+        lowerT3: number | null;
+        independentEvents: number;
+      };
+      verdict: string;
+      reasons: string[];
+    }>;
+  };
+  recent: Array<{
+    id: string;
+    symbol: string;
+    createdAt: string;
+    eventStatus: string;
+    reasons: string[];
+    baselineStatus: string;
+    eventsStatus: string;
+    baselineR: number | null;
+    eventsR: number | null;
+  }>;
+};
+
 export type TradingHorizon = 'intraday' | 'swing' | 'signal';
 
 export type TradingDecisionRoute = {
@@ -115,8 +362,152 @@ export type BrokerPaperMonthlyPerformance = {
 };
 
 export type TradingSnapshot = {
+  intradayExperiment?: {
+    enabled: boolean;
+    policyVersion: string;
+    startedAt: string;
+    updatedAt: string | null;
+    configurationKey: string;
+    candidates: number;
+    watched: number;
+    watchOverflow?: number;
+    rankingRefreshSeconds?: number;
+    universeCheckedAt: string | null;
+    feed: {
+      state: string;
+      lastTickAt?: string | null;
+      errorCode?: string | null;
+    };
+    counts: {
+      signals: number;
+      accepted: number;
+      rejected: number;
+      closed: number;
+      gaps: number;
+    };
+    watch: Array<{
+      symbol: string;
+      name?: string;
+      currency: 'KRW' | 'USD';
+      price: number | null;
+      at: string | null;
+      selectionReason?: string;
+    }>;
+    recent: Array<{
+      id: string;
+      symbol: string;
+      name?: string;
+      variant: string;
+      strategyId: string;
+      score: number;
+      cohort: string;
+      accepted: boolean;
+      reasons: string[];
+      annotations: string[];
+      outcome: { status: string; netR?: number };
+    }>;
+    strategies?: Array<{
+      id: string;
+      name: string;
+      mode: string;
+      holdingMinutes: number;
+    }>;
+    review?: {
+      generatedAt: string;
+      automaticPromotion: boolean;
+      groups: Array<{
+        sessionDate: string;
+        strategyId: string;
+        name: string;
+        mode: string;
+        policyVersion: string;
+        configurationKey: string;
+        currency: string;
+        signals: number;
+        acceptedSignals: number;
+        observationClosed: number;
+        dataGaps: number;
+        candidates: number;
+        submitted: number;
+        acknowledged: number;
+        filled: number;
+        closed: number;
+        rejected: number;
+        unknown: number;
+        expired: number;
+        expiredBeforeSubmission: number;
+        grossRealizedPnl: number;
+        fillRate: number | null;
+        averageAckLatencyMs: number | null;
+        averageFillObservationLatencyMs: number | null;
+        blocks: Record<string, number>;
+        proposals: Array<{ kind: string; reason: string }>;
+      }>;
+    } | null;
+    broker: {
+      enabled: boolean;
+      startedAt: string;
+      pending: number;
+      filled: number;
+      closed: number;
+      recovery?: { policyVersion: string; lastRecoveredAt?: string } | null;
+      accountReadiness?: Record<
+        'KRW' | 'USD',
+        { ready: boolean; blockers: string[] }
+      >;
+      executionDecisions?: Array<{
+        id: string;
+        symbol: string;
+        name?: string;
+        at: string;
+        signalAt: string;
+        stage: string;
+        reasons: string[];
+      }>;
+      lastDecision: {
+        at: string;
+        status: string;
+        symbol?: string;
+        reason: string;
+      };
+    } | null;
+  } | null;
+  eventStudy?: EventStudy;
   version: number;
   mode: 'simulation' | 'market-paper';
+  weeklyReview?: {
+    version: number;
+    startedAt: string;
+    nextReportAt: string;
+    schedule: string;
+    candidateLimit: number;
+    current: TradingWeeklyReport;
+    reports: TradingWeeklyReport[];
+    proposals: Array<{
+      id: string;
+      status: 'testing' | 'cancelled' | 'applied' | 'stale';
+      source: string;
+      createdAt: string;
+      testingStartedAt: string;
+      changes: Array<{ key: string; from: number; to: number }>;
+      gate: {
+        eligible: boolean;
+        canApply: boolean;
+        reason: string;
+        observedSignals: number;
+        scopes: Array<{
+          key: string;
+          passed: boolean;
+          evidence: {
+            closedTrades: number;
+            completedWindows: number;
+            averageR: number | null;
+          } | null;
+          control: { closedTrades: number; averageR: number | null } | null;
+        }>;
+      };
+    }>;
+  } | null;
   marketData?: {
     provider: string;
     status: string;
@@ -131,6 +522,7 @@ export type TradingSnapshot = {
     checkedAt: string | null;
     reason: string | null;
   } | null;
+  earningsEvidence?: EarningsEvidence | null;
   instruments?: MarketInstrument[];
   universe?: {
     status: string;
@@ -245,7 +637,10 @@ export type TradingSnapshot = {
       observationFresh: boolean;
       cleanForBaseline: boolean;
       baselineAt: string | null;
+      reconciliationTradingReady?: boolean;
       reconciliationStatus:
+        | 'operational'
+        | 'checking'
         | 'baseline_required'
         | 'matched'
         | 'blocked'
@@ -360,6 +755,41 @@ export type TradingSnapshot = {
   };
 };
 
+export type TradingWeeklyReport = {
+  id: string;
+  startAt: string;
+  endAt: string;
+  frozen: boolean;
+  partial: boolean;
+  generatedAt: string;
+  findings: string[];
+  claim: string;
+  accounts?: Array<{
+    id: string;
+    name: string;
+    currency: 'KRW' | 'USD';
+    startAt: string;
+    endAt: string;
+    startEquity: number;
+    endEquity: number;
+    returnPct: number | null;
+    realizedPnl: number;
+    fees: number;
+    maxDrawdownPct: number;
+    staleMarks: boolean;
+  }>;
+  metrics: {
+    count: number;
+    totalR: number;
+    averageR: number | null;
+    winRate: number | null;
+    doubleCostTotalR: number;
+    maxDrawdownR: number;
+    unmeasuredClosed: number;
+    openAtEnd: number;
+  };
+};
+
 export type TradingRecommendation = {
   id: string;
   signalKey: string;
@@ -403,9 +833,12 @@ export type TradingRecommendation = {
   price: number;
   plan: TradingDecisionRoute['plan'];
   outcome: {
-    status: 'open' | 'closed' | 'ambiguous';
-    plan: NonNullable<TradingDecisionRoute['plan']>;
-    maxHoldingAt: string;
+    status: 'awaiting_entry' | 'open' | 'closed' | 'ambiguous' | 'unfilled';
+    // Null until a completed minute after the actual decision fills it.
+    plan: NonNullable<TradingDecisionRoute['plan']> | null;
+    intendedPlan?: NonNullable<TradingDecisionRoute['plan']>;
+    filledAt?: string;
+    maxHoldingAt?: string;
     lastBarAt: string | null;
     maxFavorableR: number;
     maxAdverseR: number;
@@ -414,6 +847,8 @@ export type TradingRecommendation = {
     exitMarketPrice?: number;
     closedAt?: string;
     r?: number | null;
+    excessReturn?: number | null;
+    intrabarAmbiguous?: boolean;
   } | null;
   reasons: string[];
   policyVersion: string;
@@ -457,7 +892,9 @@ export type TradingAutoPaperTrade = {
   fill: {
     price: number;
     quantity: number;
-    marketOpen: number;
+    marketOpen?: number;
+    marketPrice?: number;
+    marketAt?: string;
     slippageBps: number;
     at: string;
   } | null;
@@ -513,6 +950,8 @@ export type RecommendationPerformance = {
       configurationKey: string | null;
       locked: boolean;
       eligible: boolean;
+      allFilledOutcomesMeasured: boolean;
+      unmeasuredOutcomes: number;
       closedTrades: number;
       averageR: number | null;
       profitFactor: number | null;
@@ -601,6 +1040,7 @@ export type TradingEvidence = {
     asOf: string;
   };
   newsUsedForDecision: boolean;
+  eventIntelligence?: EventIntelligence;
   regime?: MarketRegime;
   relativeStrength?: number | null;
   risk?: RiskPlan;
@@ -711,6 +1151,7 @@ export type MarketRegime = {
 };
 
 export type MarketInstrument = {
+  eventIntelligence?: EventIntelligence;
   symbol: string;
   entryUniverseAllowed?: boolean;
   selectionReason?: string;

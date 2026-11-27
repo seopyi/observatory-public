@@ -7,6 +7,8 @@ import {
 } from './recommendation-outcomes.mjs';
 import { strategyConfigurationKey } from './validation-policy.mjs';
 import { planOneSharePaperRehearsal } from './kis-paper-rehearsal-plan.mjs';
+import { weeklyReviewView } from './weekly-review.mjs';
+import { eventStudyView } from './event-study.mjs';
 
 const COMPARISON_PRESENTATION = Object.freeze({
   'observation-baseline': {
@@ -54,6 +56,28 @@ function oneShareRehearsalStatus(book) {
       detail: String(error?.message ?? error).slice(0, 200),
     };
   }
+}
+
+export function refreshMarketBrokerView(view, state, checkedAt) {
+  const book =
+    state.brokerPaper ?? createBrokerPaperBook({ now: Date.parse(checkedAt) });
+  const hybrid = state.hybridExperiment;
+  return {
+    ...view,
+    intradayExperiment: intradayView(state),
+    brokerPaperSafety: {
+      ...brokerPaperStatus(book, Date.parse(checkedAt)),
+      oneShareRehearsal: oneShareRehearsalStatus(book),
+    },
+    ...(hybrid
+      ? {
+          autoPaperTrades: hybrid.autoPaperTrades.slice(0, 50),
+          autoPaperPerformance: summarizeAutoPaperOutcomes(
+            hybrid.autoPaperTrades,
+          ),
+        }
+      : {}),
+  };
 }
 
 function publicRisk(risk) {
@@ -202,6 +226,11 @@ function publicInstrument(instrument) {
     },
     relatedNews: instrument.relatedNews,
     eventRisk: instrument.eventRisk,
+    eventIntelligence: instrument.eventIntelligence && {
+      ...instrument.eventIntelligence,
+      events: instrument.eventIntelligence.events.slice(0, 8),
+      upcoming: instrument.eventIntelligence.upcoming.slice(0, 8),
+    },
   };
 }
 
@@ -306,6 +335,7 @@ export function buildMarketTradingView(
     id: state.id,
     version: state.version,
     mode: state.mode,
+    weeklyReview: weeklyReviewView(state, Date.parse(checkedAt)),
     status: state.status,
     tick: state.tick,
     orderCount: state.orderCount,
@@ -321,6 +351,9 @@ export function buildMarketTradingView(
     config: state.config,
     marketData: state.marketData,
     eventCoverage: state.eventCoverage ?? null,
+    earningsEvidence: state.earningsEvidence ?? null,
+    eventStudy: eventStudyView(state, Date.parse(checkedAt)),
+    intradayExperiment: intradayView(state),
     brokerPaperSafety: {
       ...brokerPaperStatus(
         brokerBook,
@@ -369,3 +402,4 @@ export function buildMarketTradingView(
     },
   };
 }
+import { intradayView } from './intraday-engine.mjs';

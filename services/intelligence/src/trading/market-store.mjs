@@ -1,5 +1,7 @@
+import { acquireClient, releaseClient } from '../db.mjs';
 import { createHash } from 'node:crypto';
 import { withTransaction } from '../db.mjs';
+import { withDeadline } from '../lib/deadline.mjs';
 import { createMarketTradingReader } from './market-reader.mjs';
 import {
   createMarketState,
@@ -11,9 +13,22 @@ import {
 import { createMarketProvider } from './market-data.mjs';
 import { readUniverse, assetsForCollection } from './universe-store.mjs';
 import { universeSummary } from './universe.mjs';
-import { classifyByRules } from './disclosure-classify.mjs';
 import { marketItemMatchBasis } from './event-linking.mjs';
 import { assessEventRisk } from './event-risk.mjs';
+import { assessEventIntelligence } from './event-intelligence.mjs';
+import { readEventInputs } from './event-intelligence-store.mjs';
+import {
+  marketNews,
+  marketEventsForStocks,
+  marketEventCoverage,
+} from './market-events-store.mjs';
+export {
+  marketNews,
+  marketEventsForStocks,
+  marketEventCoverage,
+} from './market-events-store.mjs';
+import { readFinancialReports } from '../adapters/dart-financials.mjs';
+import { assessFinancials } from './financial-assessment.mjs';
 import {
   configureBrokerPaper,
   ensureBrokerPaperBook,
@@ -23,8 +38,24 @@ import {
 } from './broker-paper.mjs';
 import {
   applyBrokerPaperAccountSnapshots,
+  BROKER_PAPER_ACCOUNTS,
   collectBrokerPaperAccountSnapshots,
 } from './broker-paper-runtime.mjs';
+import { startBrokerPaperExperiment } from './broker-paper-experiment.mjs';
+import { startBrokerIntraday } from './broker-intraday.mjs';
+import {
+  startBrokerPositions,
+  positionCollectionAssets,
+} from './broker-positions.mjs';
+import { recoverBrokerPaperExperiment } from './broker-paper-recovery.mjs';
+import { compactArchivedComparisonHistory } from './comparison-history-store.mjs';
+import {
+  compactComparisonMarketData,
+  readBrokerState,
+  persistBrokerState,
+  attachBrokerState,
+  brokerContext,
+} from './broker-state-store.mjs';
 
 export async function initializeMarketTrading(
   pool,
@@ -41,14 +72,18 @@ export async function initializeMarketTrading(
       await client.query(`UPDATE paper_trading_sessions SET payload=jsonb_set(payload, '{status}', '"paused"'::jsonb)
         WHERE id='default'`);
     }
-    const current = (
+    const row = (
       await client.query(
-        'SELECT payload FROM paper_trading_sessions WHERE id=$1 FOR UPDATE',
+        'SELECT payload,broker_payload,broker_context FROM paper_trading_sessions WHERE id=$1 FOR UPDATE',
         [MARKET_SESSION],
       )
-    ).rows[0].payload;
+    ).rows[0];
+    const current = attachBrokerState(row);
     const upgraded = upgradeEvidenceState(current);
     let changed = upgraded !== current;
+    changed = compactComparisonMarketData(upgraded) || changed;
+    changed =
+      (await compactArchivedComparisonHistory(client, upgraded)) || changed;
     if (brokerPaperReadiness) {
       const book = ensureBrokerPaperBook(upgraded);
       const before = JSON.stringify(book.readiness);
@@ -60,6 +95,15 @@ export async function initializeMarketTrading(
         'UPDATE paper_trading_sessions SET payload=$1::jsonb, updated_at=NOW() WHERE id=$2',
         [JSON.stringify(upgraded), MARKET_SESSION],
       );
+    else if (!row.broker_payload || !row.broker_context)
+      await client.query(
+        'UPDATE paper_trading_sessions SET broker_payload=$1::jsonb,broker_context=$2::jsonb,broker_revision=broker_revision+1 WHERE id=$3',
+        [
+          JSON.stringify(upgraded.brokerPaper),
+          JSON.stringify(brokerContext(upgraded)),
+          MARKET_SESSION,
+        ],
+      );
   });
 }
 
@@ -69,11 +113,7 @@ export async function updateBrokerPaperReadiness(
   now = Date.now(),
 ) {
   return withTransaction(pool, async (client) => {
-    const result = await client.query(
-      'SELECT payload FROM paper_trading_sessions WHERE id=$1 FOR UPDATE',
-      [MARKET_SESSION],
-    );
-    const state = result.rows[0]?.payload;
+    const state = await readBrokerState(client, { lock: true });
     if (!state) return null;
     const book = ensureBrokerPaperBook(state, now);
     const before = JSON.stringify({
@@ -82,51 +122,72 @@ export async function updateBrokerPaperReadiness(
       audit: book.audit,
     });
     configureBrokerPaper(book, readiness, now);
+    recoverBrokerPaperExperiment(book, now);
     const after = JSON.stringify({
       readiness: book.readiness,
       killSwitches: book.killSwitches,
       audit: book.audit,
     });
-    if (before !== after)
-      await client.query(
-        'UPDATE paper_trading_sessions SET payload=$1::jsonb, updated_at=NOW() WHERE id=$2',
-        [JSON.stringify(state), MARKET_SESSION],
-      );
+    if (before !== after || book.intraday?.enabled)
+      await persistBrokerState(client, state);
     return book.readiness;
   });
 }
 
-export async function refreshBrokerPaperState(pool, adapter, now = Date.now()) {
-  const initial = await pool.query(
-    'SELECT payload FROM paper_trading_sessions WHERE id=$1',
-    [MARKET_SESSION],
-  );
-  const initialState = initial.rows[0]?.payload;
+export async function refreshBrokerPaperState(
+  pool,
+  adapter,
+  now = Date.now(),
+  options = {},
+) {
+  const collectionClock = Date.now();
+  const completionClock =
+    options.clock ?? (() => now + Math.max(0, Date.now() - collectionClock));
+  const initialState = await readBrokerState(pool);
   if (!initialState) return [];
   const initialBook = ensureBrokerPaperBook(initialState, now);
-  const snapshots = await collectBrokerPaperAccountSnapshots(adapter, {
+  const results = [];
+  await collectBrokerPaperAccountSnapshots(adapter, {
+    accounts: BROKER_PAPER_ACCOUNTS,
+    ...options,
     baselines: initialBook.accountBaselines,
     now,
+    onSnapshot: async (snapshot) => {
+      options.signal?.throwIfAborted();
+      await withTransaction(pool, async (client) => {
+        const state = await readBrokerState(client, { lock: true });
+        if (!state) return;
+        const book = ensureBrokerPaperBook(state, now);
+        options.signal?.throwIfAborted();
+        results.push(
+          ...applyBrokerPaperAccountSnapshots(
+            book,
+            [snapshot],
+            completionClock(),
+          ),
+        );
+        await persistBrokerState(client, state);
+      });
+    },
   });
-  return withTransaction(pool, async (client) => {
-    const result = await client.query(
-      'SELECT payload FROM paper_trading_sessions WHERE id=$1 FOR UPDATE',
-      [MARKET_SESSION],
-    );
-    const state = result.rows[0]?.payload;
-    if (!state) return [];
-    const book = ensureBrokerPaperBook(state, now);
-    const reconciliation = applyBrokerPaperAccountSnapshots(
-      book,
-      snapshots,
-      now,
-    );
-    await client.query(
-      'UPDATE paper_trading_sessions SET payload=$1::jsonb, updated_at=NOW() WHERE id=$2',
-      [JSON.stringify(state), MARKET_SESSION],
-    );
-    return reconciliation;
-  });
+  return results;
+}
+
+export async function recordBrokerPaperRun(pool, result, now = Date.now()) {
+  const report = {
+    at: new Date(now).toISOString(),
+    status: result?.state ?? result?.kind ?? 'waiting',
+    reason: result?.reason ?? null,
+    code: result?.code ?? null,
+    symbol: result?.symbol ?? null,
+    side: result?.side ?? null,
+    clientOrderId: result?.clientOrderId ?? null,
+  };
+  await pool.query(
+    "UPDATE paper_trading_sessions SET broker_payload=jsonb_set(COALESCE(broker_payload,payload->'brokerPaper'),'{lastRun}',$1::jsonb),broker_revision=broker_revision+1 WHERE id=$2",
+    [JSON.stringify(report), MARKET_SESSION],
+  );
+  return report;
 }
 
 async function save(client, before, state) {
@@ -154,6 +215,7 @@ async function save(client, before, state) {
       [event.id, MARKET_SESSION, JSON.stringify(event)],
     );
   }
+  await compactArchivedComparisonHistory(client, state);
   await client.query(
     'UPDATE paper_trading_sessions SET payload=$1::jsonb, updated_at=NOW() WHERE id=$2',
     [JSON.stringify(state), MARKET_SESSION],
@@ -163,10 +225,10 @@ async function save(client, before, state) {
 export async function commitMarketFrame(pool, frame, now = Date.now()) {
   return withTransaction(pool, async (client) => {
     const result = await client.query(
-      'SELECT payload FROM paper_trading_sessions WHERE id=$1 FOR UPDATE',
+      'SELECT payload,broker_payload,broker_context FROM paper_trading_sessions WHERE id=$1 FOR UPDATE',
       [MARKET_SESSION],
     );
-    const before = result.rows[0].payload;
+    const before = attachBrokerState(result.rows[0]);
     if (
       before.marketData.checkedAt &&
       Date.parse(frame.collectedAt) <= Date.parse(before.marketData.checkedAt)
@@ -180,9 +242,15 @@ export async function commitMarketFrame(pool, frame, now = Date.now()) {
 
 export function validateMarketTradingCommand(command) {
   const review = command?.action === 'review';
-  const allowedKeys =
-    command?.action === 'configure'
-      ? ['action', 'requestId', 'config']
+  const proposal = ['strategy_apply', 'strategy_cancel'].includes(
+    command?.action,
+  );
+  const allowedKeys = ['configure', 'strategy_propose'].includes(
+    command?.action,
+  )
+    ? ['action', 'requestId', 'config']
+    : proposal
+      ? ['action', 'requestId', 'proposalId']
       : review
         ? ['action', 'requestId', 'recommendationId', 'verdict', 'note']
         : ['action', 'requestId'];
@@ -190,18 +258,28 @@ export function validateMarketTradingCommand(command) {
     !command ||
     typeof command !== 'object' ||
     Array.isArray(command) ||
-    !['start', 'pause', 'stop', 'configure', 'review'].includes(
-      command.action,
-    ) ||
+    ![
+      'start',
+      'pause',
+      'stop',
+      'configure',
+      'review',
+      'strategy_propose',
+      'strategy_cancel',
+      'strategy_apply',
+    ].includes(command.action) ||
     typeof command.requestId !== 'string' ||
     !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
       command.requestId,
     ) ||
     Object.keys(command).some((key) => !allowedKeys.includes(key)) ||
-    (command.action === 'configure' &&
+    (['configure', 'strategy_propose'].includes(command.action) &&
       (!command.config ||
         typeof command.config !== 'object' ||
         Array.isArray(command.config))) ||
+    (proposal &&
+      (typeof command.proposalId !== 'string' ||
+        !/^strategy-[a-f0-9-]{36}$/.test(command.proposalId))) ||
     (review &&
       (typeof command.recommendationId !== 'string' ||
         !command.recommendationId.trim() ||
@@ -215,16 +293,29 @@ export function validateMarketTradingCommand(command) {
 }
 
 export function validateBrokerPaperCommand(command) {
+  const intradayStart = [
+    'broker_start_intraday',
+    'broker_start_positions',
+  ].includes(command?.action);
   const baseline = command?.action === 'broker_baseline';
   const release = command?.action === 'broker_release_kill_switch';
   const resolveCancel = command?.action === 'broker_resolve_unknown_cancel';
-  const allowedKeys = baseline
-    ? ['action', 'requestId', 'accountId', 'actor', 'reason']
-    : release
-      ? ['action', 'requestId', 'scope', 'targetId', 'actor', 'reason']
-      : resolveCancel
-        ? ['action', 'requestId', 'clientOrderId', 'actor', 'reason']
-        : [];
+  const experimentStart = [
+    'broker_start_experiment',
+    'broker_start_intraday',
+    'broker_start_positions',
+  ].includes(command?.action);
+  const allowedKeys = intradayStart
+    ? ['action', 'requestId', 'actor', 'reason']
+    : experimentStart
+      ? ['action', 'requestId', 'actor', 'reason', 'currency']
+      : baseline
+        ? ['action', 'requestId', 'accountId', 'actor', 'reason']
+        : release
+          ? ['action', 'requestId', 'scope', 'targetId', 'actor', 'reason']
+          : resolveCancel
+            ? ['action', 'requestId', 'clientOrderId', 'actor', 'reason']
+            : [];
   const validText = (value, maximum) =>
     typeof value === 'string' &&
     value.trim().length > 0 &&
@@ -233,7 +324,7 @@ export function validateBrokerPaperCommand(command) {
     !command ||
     typeof command !== 'object' ||
     Array.isArray(command) ||
-    (!baseline && !release && !resolveCancel) ||
+    (!baseline && !release && !resolveCancel && !experimentStart) ||
     !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
       command.requestId ?? '',
     ) ||
@@ -241,6 +332,9 @@ export function validateBrokerPaperCommand(command) {
     !validText(command.actor, 100) ||
     !validText(command.reason, 500) ||
     (baseline && !['paper-krw', 'paper-usd'].includes(command.accountId)) ||
+    (experimentStart &&
+      command.currency != null &&
+      !['KRW', 'USD'].includes(command.currency)) ||
     (release && !['system', 'account', 'strategy'].includes(command.scope)) ||
     (release &&
       command.scope !== 'system' &&
@@ -265,6 +359,7 @@ export function marketTradingCommandSignature(command) {
         session: MARKET_SESSION,
         action: command.action,
         config: orderedConfig,
+        proposalId: command.proposalId,
         recommendationId: command.recommendationId,
         verdict: command.verdict,
         note: command.note,
@@ -278,10 +373,10 @@ export async function commandMarketTrading(pool, command, now = Date.now()) {
   const signature = marketTradingCommandSignature(command);
   return withTransaction(pool, async (client) => {
     const result = await client.query(
-      'SELECT payload FROM paper_trading_sessions WHERE id=$1 FOR UPDATE',
+      'SELECT payload,broker_payload,broker_context FROM paper_trading_sessions WHERE id=$1 FOR UPDATE',
       [MARKET_SESSION],
     );
-    const before = result.rows[0].payload;
+    const before = attachBrokerState(result.rows[0]);
     const prior = await client.query(
       'SELECT signature FROM paper_trading_commands WHERE request_id=$1',
       [command.requestId],
@@ -312,6 +407,7 @@ export function brokerPaperCommandSignature(command) {
         session: MARKET_SESSION,
         action: command.action,
         accountId: command.accountId,
+        currency: command.currency,
         scope: command.scope,
         targetId: command.targetId,
         clientOrderId: command.clientOrderId,
@@ -326,11 +422,7 @@ export async function commandBrokerPaper(pool, command, now = Date.now()) {
   validateBrokerPaperCommand(command);
   const signature = brokerPaperCommandSignature(command);
   return withTransaction(pool, async (client) => {
-    const result = await client.query(
-      'SELECT payload FROM paper_trading_sessions WHERE id=$1 FOR UPDATE',
-      [MARKET_SESSION],
-    );
-    const state = result.rows[0]?.payload;
+    const state = await readBrokerState(client, { lock: true });
     if (!state) throw new Error('broker paper 원장을 찾을 수 없습니다.');
     const prior = await client.query(
       'SELECT signature FROM paper_trading_commands WHERE request_id=$1',
@@ -342,7 +434,13 @@ export async function commandBrokerPaper(pool, command, now = Date.now()) {
       return;
     }
     const book = ensureBrokerPaperBook(state, now);
-    if (command.action === 'broker_baseline')
+    if (command.action === 'broker_start_experiment')
+      startBrokerPaperExperiment(state, command, now);
+    else if (command.action === 'broker_start_intraday')
+      startBrokerIntraday(state, command, now);
+    else if (command.action === 'broker_start_positions')
+      startBrokerPositions(state, command, now);
+    else if (command.action === 'broker_baseline')
       establishBrokerPaperBaseline(
         book,
         {
@@ -373,10 +471,12 @@ export async function commandBrokerPaper(pool, command, now = Date.now()) {
         },
         now,
       );
-    await client.query(
-      'UPDATE paper_trading_sessions SET payload=$1::jsonb, updated_at=NOW() WHERE id=$2',
-      [JSON.stringify(state), MARKET_SESSION],
-    );
+    await persistBrokerState(client, state);
+    if (command.action === 'broker_start_intraday')
+      await client.query(
+        "INSERT INTO intraday_runtime(id,payload) VALUES ('global',$1::jsonb) ON CONFLICT(id) DO NOTHING",
+        [JSON.stringify(state.intraday)],
+      );
     await client.query(
       'INSERT INTO paper_trading_commands (request_id,signature) VALUES ($1,$2)',
       [command.requestId, signature],
@@ -384,97 +484,14 @@ export async function commandBrokerPaper(pool, command, now = Date.now()) {
   });
 }
 
-const marketItem = (item) => ({
-  id: item.fingerprint.trim(),
-  sourceId: item.source_id,
-  kind: item.kind,
-  title: item.title,
-  source: item.source_name,
-  official: item.official,
-  url: /^https?:\/\//i.test(item.canonical_url ?? '')
-    ? item.canonical_url
-    : null,
-  stockCode: item.metadata?.stockCode ?? null,
-  reportName: item.metadata?.reportName ?? null,
-  category:
-    item.kind === 'disclosure'
-      ? classifyByRules(item.metadata?.reportName ?? item.title)
-      : null,
-  publishedAt: item.published_at?.toISOString() ?? null,
-  firstSeenAt: item.first_seen_at.toISOString(),
-});
-
-export async function marketNews(pool) {
-  const news =
-    await pool.query(`SELECT i.fingerprint, i.source_id, i.kind, i.title,
-      i.canonical_url, i.metadata, i.published_at, i.first_seen_at,
-      s.name AS source_name, s.official
-    FROM intelligence_items i JOIN intelligence_sources s ON s.source_id=i.source_id
-    WHERE i.kind IN ('news','business-news','world-news','disclosure') AND i.first_seen_at > NOW() - INTERVAL '7 days'
-    ORDER BY i.first_seen_at DESC LIMIT 500`);
-  const seen = new Set();
-  return news.rows
-    .filter((item) => {
-      const key = `${item.source_name}:${item.title}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    })
-    .map(marketItem);
-}
-
-export async function marketEventsForStocks(pool, stockCodes) {
-  const codes = [...new Set(stockCodes.filter(Boolean))];
-  if (!codes.length) return [];
-  const result = await pool.query(
-    `SELECT i.fingerprint, i.source_id, i.kind, i.title,
-      i.canonical_url, i.metadata, i.published_at, i.first_seen_at,
-      s.name AS source_name, s.official
-    FROM intelligence_items i JOIN intelligence_sources s ON s.source_id=i.source_id
-    WHERE i.source_id='opendart-disclosures'
-      AND i.kind='disclosure'
-      AND i.metadata->>'stockCode' = ANY($1::text[])
-      AND i.first_seen_at > NOW() - INTERVAL '7 days'
-    ORDER BY i.first_seen_at DESC`,
-    [codes],
-  );
-  return result.rows.map(marketItem);
-}
-
-export async function marketEventCoverage(pool, now = Date.now()) {
-  const row = (
-    await pool.query(`SELECT enabled, status, last_success_at,
-      consecutive_failures, status_reason
-      FROM intelligence_sources WHERE source_id='opendart-disclosures'`)
-  ).rows[0];
-  const success = Date.parse(row?.last_success_at ?? '');
-  const connected =
-    row?.enabled === true &&
-    Number.isFinite(success) &&
-    now - success <= 15 * 60_000 &&
-    Number(row.consecutive_failures ?? 0) === 0;
-  return {
-    status: connected
-      ? 'connected'
-      : row?.enabled === true
-        ? 'stale'
-        : 'unavailable',
-    source: 'OpenDART 최근 공시',
-    checkedAt: Number.isFinite(success)
-      ? new Date(success).toISOString()
-      : null,
-    reason: connected
-      ? null
-      : (row?.status_reason ??
-        (row?.enabled === true
-          ? 'OpenDART 최근 수집 성공을 확인할 수 없습니다.'
-          : 'DART_API_KEY가 없어 공식 공시 위험을 확인할 수 없습니다.')),
-  };
-}
-
 export function createMarketRunner(
   pool,
-  { collect = createMarketProvider(), now = Date.now } = {},
+  {
+    collect = createMarketProvider(),
+    now = Date.now,
+    collectionTimeoutMs = 120_000,
+    loadEventInputs = readEventInputs,
+  } = {},
 ) {
   let busy = false;
   let nextCheckAt = 0;
@@ -484,8 +501,9 @@ export function createMarketRunner(
     busy = true;
     let client;
     let locked = false;
+    let collectionProgress = null;
     try {
-      client = await pool.connect();
+      client = await acquireClient(pool);
       locked = (
         await client.query('SELECT pg_try_advisory_lock(20260912) AS locked')
       ).rows[0].locked;
@@ -494,10 +512,10 @@ export function createMarketRunner(
         return;
       }
       const result = await client.query(
-        'SELECT payload FROM paper_trading_sessions WHERE id=$1',
+        'SELECT payload,broker_payload,broker_context FROM paper_trading_sessions WHERE id=$1',
         [MARKET_SESSION],
       );
-      const state = result.rows[0]?.payload;
+      const state = attachBrokerState(result.rows[0]);
       if (!state) {
         nextCheckAt = now() + 5_000;
         return;
@@ -510,54 +528,152 @@ export function createMarketRunner(
         failures = 0;
         return;
       }
-      const universe = await readUniverse(pool);
-      const frame = await collect(assetsForCollection(universe, state, now()));
-      frame.universe = universeSummary(universe);
-      const [news, eventCoverage, officialEvents] = await Promise.all([
-        marketNews(pool),
-        marketEventCoverage(pool, now()),
-        marketEventsForStocks(
-          pool,
-          frame.instruments.map((item) => item.stockCode),
-        ),
-      ]);
-      frame.eventCoverage = eventCoverage;
-      for (const instrument of frame.instruments) {
-        const relatedNews = news.flatMap((item) => {
-          const matchBasis = marketItemMatchBasis(item, instrument);
-          return matchBasis ? [{ ...item, matchBasis }] : [];
-        });
-        const relatedEvents = officialEvents
-          .filter((item) => item.stockCode === instrument.stockCode)
-          .map((item) => ({ ...item, matchBasis: 'stock-code' }));
-        const evidence = [
-          ...new Map(
-            [...relatedEvents, ...relatedNews].map((item) => [item.id, item]),
-          ).values(),
-        ];
-        instrument.relatedNews = evidence.slice(0, 3);
-        instrument.eventRisk = assessEventRisk(evidence, eventCoverage, now());
-      }
-      frame.collectedAt = new Date(now()).toISOString();
+      // Only read/collect inside the deadline. The durable commit stays below:
+      // a timed-out provider resolving later cannot mutate the trading ledger.
+      const frame = await withDeadline(
+        async (signal) => {
+          const universe = await readUniverse(pool);
+          signal.throwIfAborted();
+          const frame = await collect(
+            positionCollectionAssets(
+              assetsForCollection(universe, state, now()),
+              state,
+              now(),
+            ),
+            {
+              signal,
+              onProgress: (value) => {
+                if (!signal.aborted) collectionProgress = value;
+              },
+            },
+          );
+          signal.throwIfAborted();
+          if (
+            frame.collectionCoverage &&
+            !Object.values(frame.collectionCoverage).some((p) => p.usable > 0)
+          )
+            throw new Error('market_collection_has_no_usable_prices');
+          frame.universe = universeSummary(universe);
+          const [
+            news,
+            eventCoverage,
+            officialEvents,
+            eventInputs,
+            financialReports,
+          ] = await Promise.all([
+            marketNews(pool),
+            marketEventCoverage(pool, now()),
+            marketEventsForStocks(
+              pool,
+              frame.instruments.map((item) => item.stockCode),
+              frame.instruments.map((item) => item.symbol),
+            ),
+            loadEventInputs(
+              pool,
+              frame.instruments.map((item) => item.symbol),
+              now(),
+            ),
+            readFinancialReports(
+              pool,
+              frame.instruments.map((item) => item.symbol),
+              now(),
+            ),
+          ]);
+          signal.throwIfAborted();
+          frame.eventCoverage = eventCoverage;
+          frame.eventIntelligenceCoverage = eventInputs.coverage;
+          frame.earningsEvidence = eventInputs.earnings;
+          for (const instrument of frame.instruments) {
+            if (instrument.currency === 'KRW') {
+              instrument.financialAssessment = assessFinancials(
+                financialReports.get(instrument.symbol),
+                now(),
+              );
+            }
+            const relatedNews = news.flatMap((item) => {
+              const matchBasis = marketItemMatchBasis(item, instrument);
+              return matchBasis ? [{ ...item, matchBasis }] : [];
+            });
+            const relatedEvents = officialEvents.flatMap((item) => {
+              const matchBasis = marketItemMatchBasis(item, instrument);
+              return matchBasis ? [{ ...item, matchBasis }] : [];
+            });
+            const evidence = [
+              ...new Map(
+                [...relatedEvents, ...relatedNews].map((item) => [
+                  item.id,
+                  item,
+                ]),
+              ).values(),
+            ];
+            const importedFacts =
+              eventInputs.facts.get(instrument.symbol) ?? [];
+            for (const item of evidence) {
+              item.facts = [
+                ...(item.facts ?? []),
+                ...importedFacts.filter(
+                  (fact) =>
+                    ['consensus', 'previous'].includes(fact.role) ||
+                    fact.eventId === item.id ||
+                    fact.eventId === item.eventKey,
+                ),
+              ];
+            }
+            instrument.relatedNews = evidence.slice(0, 3);
+            const stockCoverage =
+              instrument.currency === 'USD'
+                ? eventInputs.coverage.find(
+                    (source) =>
+                      source.role === 'stock-disclosure' &&
+                      source.symbol === instrument.symbol,
+                  )
+                : eventCoverage;
+            instrument.eventRisk = assessEventRisk(
+              evidence,
+              stockCoverage,
+              now(),
+            );
+            instrument.eventIntelligence = assessEventIntelligence({
+              instrument,
+              items: evidence,
+              previousEvents:
+                state.instruments.find(
+                  (previous) => previous.symbol === instrument.symbol,
+                )?.eventIntelligence?.events ?? [],
+              schedules: eventInputs.schedules,
+              coverage: eventInputs.coverage,
+              eventRisk: instrument.eventRisk,
+              now: now(),
+            });
+          }
+          frame.collectedAt = new Date(now()).toISOString();
+          return frame;
+        },
+        {
+          timeoutMs: collectionTimeoutMs,
+          message: 'market_collection_timeout',
+        },
+      );
       const committed = await commitMarketFrame(pool, frame, now());
       const committedAt = Date.parse(committed.marketData.checkedAt ?? '');
       nextCheckAt = Number.isFinite(committedAt)
         ? Math.min(Math.max(now(), committedAt + 60_000), now() + 60_000)
         : now() + 60_000;
       failures = 0;
-    } catch {
+      return committed;
+    } catch (error) {
       failures += 1;
       nextCheckAt =
         now() + Math.min(60_000, 5_000 * 2 ** Math.min(failures - 1, 4));
       process.stderr.write(
-        '[market-paper] Collection or commit failed; no fabricated prices or partial fills saved.\n',
+        `[market-paper] ${error?.name === 'TimeoutError' ? 'Collection timed out' : 'Collection or commit failed'}; retry in ${nextCheckAt - now()}ms; no fabricated prices or partial fills saved.${collectionProgress ? ` progress=${JSON.stringify(collectionProgress)}` : ''}\n`,
       );
     } finally {
       if (locked)
         await client
           .query('SELECT pg_advisory_unlock(20260912)')
           .catch(() => undefined);
-      client?.release();
+      releaseClient(client);
       busy = false;
     }
   };

@@ -49,6 +49,7 @@ export async function fetchWithPolicy(
     etag,
     lastModified,
     headers = {},
+    responseType = 'text',
   } = {},
 ) {
   const parsed = new URL(url);
@@ -122,7 +123,7 @@ export async function fetchWithPolicy(
       return {
         notModified: false,
         status: response.status,
-        body: new TextDecoder('utf-8', { fatal: false }).decode(buffer),
+        body: responseType === 'binary' ? new Uint8Array(buffer) : new TextDecoder('utf-8', { fatal: false }).decode(buffer),
         bytes: buffer.byteLength,
         etag: response.headers.get('etag'),
         lastModified: response.headers.get('last-modified'),

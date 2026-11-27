@@ -1,9 +1,16 @@
 import { createHash } from 'node:crypto';
 
-export const DECISION_POLICY_VERSION = 'hybrid-shadow-v3';
+export const DECISION_POLICY_VERSION = 'hybrid-shadow-v6';
 // v3: outcomes whose minute record has an unexplained hole are left out, and the
 // average R has to clear zero at its 95% lower bound, not only as a point value.
-export const FORWARD_VALIDATION_POLICY = 'hybrid-forward-v3';
+// v4: the forward record fills at the next minute's open like the automated
+// ledger does, each trade is compared with its index over the same minutes, and
+// the average R has to clear three clustered standard errors.
+// v5: revalidation fills at its observed price and time, never an earlier open;
+// uncertain intrabar paths take the stop-first loss, and double-cost stress
+// includes entry as well as exit costs. All filled outcomes must be measurable.
+// Prior samples remain readable but can never promote this policy.
+export const FORWARD_VALIDATION_POLICY = 'hybrid-forward-v6';
 
 export const MARKET_TIME_ZONES = Object.freeze({
   한국: 'Asia/Seoul',
@@ -24,9 +31,18 @@ export const FORWARD_PROMOTION_CRITERIA = Object.freeze({
   // clusters trades by entry session, because signals that fire on the same
   // day share that day's market and are not independent draws.
   averageRLow95: 0,
+  // Four strategy-market pairs are judged again every month and the first to
+  // pass is promoted. Round three held seven candidates to t >= 3.0 for the
+  // same reason; the forward gate is held to the same bar.
+  averageRLowT3: 0,
   profitFactor: 1.2,
   doubleCostTotalR: 0,
   positiveCompletedWindows: 2,
+  // Round three's most telling number was the index: +59% while the best rule
+  // made +3%. A trade has to beat holding its index over the same minutes, net
+  // of costs, and nearly every trade has to have that comparison.
+  averageExcessReturn: 0,
+  benchmarkCoverage: 0.9,
 });
 
 export const MONTHLY_STABILITY_CRITERIA = Object.freeze({

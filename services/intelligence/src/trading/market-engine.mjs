@@ -34,6 +34,10 @@ import {
   syncStrategyEvidenceFromRecommendations,
   updateRecommendationOutcomes,
 } from './recommendation-outcomes.mjs';
+import { syncWeeklyReview, weeklyStrategyCommand } from './weekly-review.mjs';
+import { syncEventStudy } from './event-study.mjs';
+import { eventEntryAllowedNow } from './event-intelligence.mjs';
+import { compactComparisonMarketData } from './broker-state-store.mjs';
 
 export const MARKET_SESSION = 'market-v1';
 export const MARKET_CONFIG = Object.freeze({
@@ -206,6 +210,25 @@ export function createMarketState(now = Date.now()) {
     },
   };
 }
+
+function createWeeklyCandidate(config, id, now) {
+  const candidate = upgradeEvidenceState(createMarketState(now), now, true);
+  candidate.id = `${MARKET_SESSION}:${id}`;
+  candidate.config = { ...config };
+  candidate.comparison = false;
+  candidate.weeklyCandidate = true;
+  // Paused virtual accounts still observe hybrid forward signals but cannot
+  // execute price-ledger orders. They own no broker connection or prior data.
+  candidate.status = 'paused';
+  candidate.comparisons = {};
+  return candidate;
+}
+
+const weeklyDependencies = {
+  validateConfig: validateMarketConfig,
+  createCandidate: createWeeklyCandidate,
+  updateCandidate: updateMarketState,
+};
 
 /**
  * A ledger written before a setting existed has no value for it; fill from the
@@ -817,7 +840,8 @@ function evidenceFor(instrument, assessment, now) {
     checks: assessment.checks,
     bars: instrument.bars,
     relatedNews: instrument.relatedNews ?? [],
-    newsUsedForDecision: false,
+    newsUsedForDecision: Boolean(instrument.eventIntelligence),
+    eventIntelligence: instrument.eventIntelligence,
     fillModel:
       '판단 이후 관측한 최근 거래가격에 불리한 가격차·수수료 적용. 실제 호가 체결 보장 없음.',
   };
@@ -989,6 +1013,7 @@ export function updateMarketState(previous, frame, now = Date.now()) {
     state.universe = frame.universe;
   }
   if (frame.eventCoverage) state.eventCoverage = frame.eventCoverage;
+  if (frame.earningsEvidence) state.earningsEvidence = frame.earningsEvidence;
   if (!state.comparison) {
     ensureBrokerPaperBook(state, now);
     state.priceHistory ??= {};
@@ -1074,13 +1099,14 @@ export function updateMarketState(previous, frame, now = Date.now()) {
           instrument,
           assessment: instrument.assessment,
           risk,
-          strategyEvidence:
-            state.strategyEvidence?.[
-              strategyEvidenceKey(
-                instrument.assessment.strategyId,
-                instrument.market,
-              )
-            ],
+          strategyEvidence: !state.weeklyCandidate
+            ? state.strategyEvidence?.[
+                strategyEvidenceKey(
+                  instrument.assessment.strategyId,
+                  instrument.market,
+                )
+              ]
+            : null,
           configurationKey,
           eventRisk: instrument.eventRisk,
           operational: {
@@ -1092,6 +1118,7 @@ export function updateMarketState(previous, frame, now = Date.now()) {
     };
   });
   if (!state.comparison) {
+    syncEventStudy(state, state.instruments, now);
     syncRecommendations(state, state.instruments, now);
     syncAutoPaperTrades(state, state.instruments, now);
     updateRecommendationOutcomes(state, state.instruments, now);
@@ -1292,6 +1319,8 @@ export function updateMarketState(previous, frame, now = Date.now()) {
         let reason = null;
         if (instrument.entryUniverseAllowed === false)
           reason = '전체 시장 후보 갱신에서 제외 · 대기 매수 취소';
+        else if (!eventEntryAllowedNow(instrument, now))
+          reason = `뉴스·발표 재확인 · ${instrument.eventIntelligence?.reasons[0] ?? '발표 시간 또는 판단 최신성 확인 필요'} · 대기 매수 취소`;
         else if (!instrument.assessment.eligible)
           reason = '진입 조건이 바뀌어 대기 매수 취소';
         else if (
@@ -1422,6 +1451,7 @@ export function updateMarketState(previous, frame, now = Date.now()) {
         continue;
       } else if (
         assessment.eligible &&
+        eventEntryAllowedNow(instrument, now) &&
         ((!observation && !swing) || canFundPortfolio(state, instrument)) &&
         instrument.entryUniverseAllowed !== false &&
         !unpricedBooks.has(instrument.currency) &&
@@ -1441,21 +1471,25 @@ export function updateMarketState(previous, frame, now = Date.now()) {
           now,
         );
       } else {
-        const reason = unpricedBooks.has(instrument.currency)
-          ? '보유 종목 시세 확인 필요 · 신규 매수 보류'
-          : state.tradedSessions[instrument.symbol] === instrument.sessionDate
-            ? '같은 거래일 재진입 방지'
-            : state.accounts[instrument.currency].blocked
-              ? '일일 손실 한도 · 신규 매수 중단'
-              : instrument.entryUniverseAllowed === false
-                ? '전체 시장 후보에서 제외 · 신규 진입 보류'
-                : (observation || swing) &&
-                    assessment.eligible &&
-                    !canFundPortfolio(state, instrument)
-                  ? `${observation ? '단타 관측 매매' : '스윙 포지션'} · 1주 위험 예산·배정 금액 부족`
-                  : assessment.eligible
-                    ? '시장별 보유·대기 종목 한도 도달'
-                    : assessment.reason;
+        const reason =
+          instrument.eventIntelligence?.entryAllowed === false
+            ? `뉴스·발표: ${instrument.eventIntelligence.reasons[0]}`
+            : unpricedBooks.has(instrument.currency)
+              ? '보유 종목 시세 확인 필요 · 신규 매수 보류'
+              : state.tradedSessions[instrument.symbol] ===
+                  instrument.sessionDate
+                ? '같은 거래일 재진입 방지'
+                : state.accounts[instrument.currency].blocked
+                  ? '일일 손실 한도 · 신규 매수 중단'
+                  : instrument.entryUniverseAllowed === false
+                    ? '전체 시장 후보에서 제외 · 신규 진입 보류'
+                    : (observation || swing) &&
+                        assessment.eligible &&
+                        !canFundPortfolio(state, instrument)
+                      ? `${observation ? '단타 관측 매매' : '스윙 포지션'} · 1주 위험 예산·배정 금액 부족`
+                      : assessment.eligible
+                        ? '시장별 보유·대기 종목 한도 도달'
+                        : assessment.reason;
         const signature = `${instrument.sessionDate}:${reason}`;
         if (state.lastSignals[instrument.symbol] !== signature) {
           record(state, instrument, 'skip', reason, now, {
@@ -1479,11 +1513,13 @@ export function updateMarketState(previous, frame, now = Date.now()) {
   }
   state.marketData = {
     ...state.marketData,
+    provider: frame.provider ?? state.marketData.provider,
+    collectionCoverage: frame.collectionCoverage ?? null,
     checkedAt: new Date(now).toISOString(),
     nextCheckAt: new Date(now + 60_000).toISOString(),
     status: state.instruments.every((item) => item.state === 'error')
       ? 'error'
-      : state.instruments.some(
+      : [...state.instruments, ...state.benchmarks].some(
             (item) => item.state === 'error' || item.state === 'stale',
           )
         ? 'partial'
@@ -1517,6 +1553,9 @@ export function updateMarketState(previous, frame, now = Date.now()) {
       child.status = state.status;
       state.comparisons[id] = updateMarketState(child, frame, now);
     }
+  if (enhanced && !state.comparison && !state.weeklyCandidate)
+    syncWeeklyReview(state, frame, now, weeklyDependencies);
+  compactComparisonMarketData(state);
   return state;
 }
 
@@ -1573,6 +1612,26 @@ export function marketCommand(previous, command, now = Date.now()) {
       addJournal(
         state,
         `${recommendation.name}: 추천 ${decisionLabel} 기록 · shadow 단계이므로 기존 주문에는 영향이 없습니다.`,
+        now,
+      );
+      break;
+    }
+    case 'strategy_propose':
+    case 'strategy_cancel':
+    case 'strategy_apply': {
+      const proposal = weeklyStrategyCommand(
+        state,
+        command,
+        now,
+        weeklyDependencies,
+      );
+      addJournal(
+        state,
+        command.action === 'strategy_propose'
+          ? '전략 변경 후보 등록 · 새 시세로 독립 전진 검증을 시작합니다.'
+          : command.action === 'strategy_cancel'
+            ? '전략 후보 검증을 취소하고 기록을 보존했습니다.'
+            : `검증된 전략 후보 ${proposal.id}를 모의계좌에 적용했습니다.`,
         now,
       );
       break;

@@ -7,7 +7,7 @@ const at = Date.parse('2026-09-26T01:00:00Z');
 const route = (patch = {}) => ({
   route: 'AUTO_PAPER',
   score: 88,
-  policyVersion: 'hybrid-shadow-v3',
+  policyVersion: 'hybrid-shadow-v6',
   configurationKey: 'config-a',
   strategyId: 'breakout',
   evaluatedAt: new Date(at).toISOString(),
@@ -67,10 +67,17 @@ test('AUTO_PAPER waits for a later minute and never mutates the price account', 
   ]);
   syncAutoPaperTrades(state, [next], at + 120_000);
   assert.equal(trade.status, 'open');
-  assert.equal(trade.fill.at, bar(1).at);
+  assert.equal(trade.fill.at, new Date(at + 120_000).toISOString());
   assert.equal(trade.quantity, 3);
 
   updateRecommendationOutcomes(state, [next], at + 120_000);
+  assert.equal(trade.status, 'open');
+  assert.equal(trade.outcome.observedBars, 0);
+  updateRecommendationOutcomes(
+    state,
+    [instrument(at + 240_000, route(), [bar(3, { high: 111 })])],
+    at + 240_000,
+  );
   assert.equal(trade.status, 'closed');
   assert.equal(trade.outcome.exitKind, 'target');
   assert.equal(trade.outcome.r, 2);
@@ -112,4 +119,65 @@ test('one AUTO_PAPER signal is recorded per strategy configuration and session',
     )[0].status,
     'cancelled',
   );
+});
+
+test('a gap raises per-share risk, reduces quantity and retains the frozen stop ratio', () => {
+  const state = { id: 'market', config: {} };
+  syncAutoPaperTrades(state, [instrument(at)], at);
+  const changedRisk = route({
+    plan: {
+      ...route().plan,
+      stopPrice: 99,
+      initialRisk: 1,
+      targetPrice: 102,
+      maxQuantity: 50,
+    },
+  });
+  const repriced = instrument(at + 120_000, changedRisk, [
+    bar(1, { open: 120, high: 121, low: 119, close: 120 }),
+  ]);
+  repriced.price = 120;
+  syncAutoPaperTrades(state, [repriced], at + 120_000);
+  const trade = state.hybridExperiment.autoPaperTrades[0];
+  assert.equal(trade.plan.initialRisk, 6);
+  assert.equal(trade.quantity, 2);
+  assert.ok(trade.quantity * trade.plan.initialRisk <= 3 * 5);
+});
+
+test('an AUTO_PAPER fill cannot precede creation or use an unfinished minute', () => {
+  const state = { id: 'market', config: {} };
+  syncAutoPaperTrades(state, [instrument(at)], at + 90_000);
+  const trade = state.hybridExperiment.autoPaperTrades[0];
+  syncAutoPaperTrades(
+    state,
+    [instrument(at + 150_000, route(), [bar(1), bar(2)])],
+    at + 150_000,
+  );
+  assert.equal(trade.status, 'awaiting_entry');
+  syncAutoPaperTrades(
+    state,
+    [instrument(at + 180_000, route(), [bar(1), bar(2)])],
+    at + 180_000,
+  );
+  assert.equal(trade.fill.at, new Date(at + 180_000).toISOString());
+});
+
+test('missing expiry fails closed both when creating and when restoring an intent', () => {
+  const state = { id: 'market', config: {} };
+  syncAutoPaperTrades(
+    state,
+    [instrument(at, route({ expiresAt: undefined }))],
+    at,
+  );
+  assert.equal(state.hybridExperiment.autoPaperTrades.length, 0);
+  syncAutoPaperTrades(state, [instrument(at)], at);
+  const trade = state.hybridExperiment.autoPaperTrades[0];
+  trade.expiresAt = 'invalid';
+  syncAutoPaperTrades(
+    state,
+    [instrument(at + 120_000, route(), [bar(1)])],
+    at + 120_000,
+  );
+  assert.equal(trade.status, 'expired');
+  assert.equal(trade.fill, null);
 });

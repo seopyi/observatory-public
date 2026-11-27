@@ -5,9 +5,22 @@ import {
   krxPriceLimits,
   priceLimitState,
   boundToPriceLimits,
+  brokerPaperLimitPrice,
 } from '../src/trading/price-limits.mjs';
 import { parseMarketData, WATCHLIST } from '../src/trading/market-data.mjs';
 import { buildSessionFrames } from '../src/trading/backtest.mjs';
+
+test('broker limits normalize off-tick marks without raising buys and retain the actual quote', () => {
+  const quote = { market: 'KR', price: 275250, tickSize: 500 };
+  assert.equal(brokerPaperLimitPrice(quote), 275000);
+  assert.equal(quote.price, 275250);
+  assert.equal(brokerPaperLimitPrice({ market: 'KR', price: 275250 }), 275000);
+  assert.equal(
+    brokerPaperLimitPrice({ market: 'KR', price: 25825, tickSize: 5 }),
+    25825,
+  );
+  assert.equal(brokerPaperLimitPrice({ market: 'US', price: 143.25 }), 143.25);
+});
 
 test('the KRX band truncates 30% of the reference to the reference tick', () => {
   // 265740.KQ on 2026-09-18: closed 6,350 the day before and locked at 8,250.

@@ -108,8 +108,8 @@ export const STRATEGIES = [
   {
     id: 'event',
     name: '실적·공시 이벤트',
-    status: 'unavailable',
-    description: '발표 전 예상치·실제 규모·이벤트 구조화 미연결',
+    status: 'research',
+    description: '공식 공시·발표 일정 반영과 독립 모의 비교 · 예상치 공급자 설정 및 긍정 공시 진입 검증 필요',
   },
   {
     id: 'orderflow',

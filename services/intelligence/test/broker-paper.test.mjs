@@ -427,6 +427,64 @@ void test('a connection loss engages a system switch that reconnecting cannot cl
   assert.equal(book.killSwitches.system.active, true);
 });
 
+void test('explicit connection recovery preserves an isolated account stop and never releases its mismatch', () => {
+  const book = readyBook();
+  configureBrokerPaper(book, { brokerConnected: false }, now + 1_000);
+  configureBrokerPaper(book, { brokerConnected: true }, now + 2_000);
+  book.reconciliation[intent.accountId].status = 'blocked';
+  book.reconciliation[intent.accountId].differences = [{ kind: 'cash' }];
+  const command = {
+    scope: 'system',
+    actor: 'operator',
+    reason: 'connection recovered; account remains isolated',
+  };
+  assert.match(
+    killSwitchReleaseBlockers(book, command, now + 3_000).join(' '),
+    /대사가 일치하지/,
+  );
+  engageKillSwitch(
+    book,
+    {
+      scope: 'account',
+      id: intent.accountId,
+      actor: 'system',
+      reason: 'cash discrepancy',
+    },
+    now + 2_000,
+  );
+  assert.deepEqual(killSwitchReleaseBlockers(book, command, now + 3_000), []);
+  assert.match(
+    killSwitchReleaseBlockers(
+      book,
+      { scope: 'account', id: intent.accountId },
+      now + 3_000,
+    ).join(' '),
+    /대사가 일치하지/,
+  );
+  assert.match(
+    killSwitchReleaseBlockers(book, command, now + 121_000).join(' '),
+    /2분 이내/,
+  );
+  const { order } = planBrokerPaperOrder(book, intent, now);
+  order.state = 'unknown';
+  assert.match(
+    killSwitchReleaseBlockers(book, command, now + 3_000).join(' '),
+    /원인 불명 주문/,
+  );
+  order.state = 'rejected';
+  book.killSwitches.system.reason = 'operator risk review';
+  assert.match(
+    killSwitchReleaseBlockers(book, command, now + 3_000).join(' '),
+    /대사가 일치하지/,
+  );
+  book.killSwitches.system.reason = 'broker paper 연결이 끊겼습니다.';
+  releaseKillSwitch(book, command, now + 3_000);
+  assert.equal(book.killSwitches.system.active, false);
+  assert.equal(book.killSwitches.accounts[intent.accountId].active, true);
+  assert.equal(book.reconciliation[intent.accountId].status, 'blocked');
+  assert.match(brokerPaperStatus(book).blockers.join(' '), /계좌 비상정지/);
+});
+
 void test('an account read loss blocks immediately and becomes durable after two consecutive failures', () => {
   const book = readyBook();
   configureBrokerPaper(
