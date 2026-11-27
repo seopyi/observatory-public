@@ -33,6 +33,7 @@ export type Signal = {
   title: string;
   change: string;
   summary: string;
+  hasSourceSummary?: boolean;
   whySelected: string;
   themeId: string;
   themeName: string;

@@ -515,10 +515,10 @@ function normalizeSignals(
   return selected.map<Signal>((item, index) => {
     const category = text(item.category, 'news');
     const themeId = themeIdFor(item);
-    const summary = text(
-      item.summary,
-      `${text(item.sourceName, '공식 출처')}에 새 항목이 게시되었습니다.`,
-    );
+    const sourceSummary = text(item.summary);
+    const summary =
+      sourceSummary ||
+      `${text(item.sourceName, '공식 출처')}에 새 항목이 게시되었습니다.`;
     const published = item.publishedAt ?? item.fetchedAt;
     const primary = evidenceKindFor(item) === '1차 기록·공시';
     const importance =
@@ -535,6 +535,7 @@ function normalizeSignals(
       title: text(item.title, '제목 없음'),
       change: summary,
       summary,
+      hasSourceSummary: Boolean(sourceSummary),
       whySelected: whySelected(category),
       themeId,
       themeName: themeNames.get(themeId) ?? '정책과 자본',

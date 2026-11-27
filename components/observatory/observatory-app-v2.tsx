@@ -26,6 +26,7 @@ import {
   TodayView,
   WorldView,
 } from '@/components/observatory/observatory-views';
+import { MorningView } from '@/components/observatory/morning-view';
 import {
   GlobalSearchDialog,
   QuickCaptureDialog,
@@ -40,6 +41,7 @@ import {
   isSectionKey,
   navItems,
   sectionMeta,
+  selectObservationSignals,
   signalSnapshot,
   toggleInList,
   type DetailTarget,
@@ -129,7 +131,14 @@ function ObservatoryShell({ initialData }: { initialData: DashboardSnapshot }) {
   const completed = workspace.morningCompletedDates.includes(
     data.observationDate,
   );
-  const reviewedCount = countCurrentMarks(data.signals, workspace.signalMarks);
+  const observationSignals = useMemo(
+    () => selectObservationSignals(data),
+    [data],
+  );
+  const reviewedCount = countCurrentMarks(
+    observationSignals,
+    workspace.signalMarks,
+  );
   const liveSourceCount = data.sources.filter(
     (source) => source.state === '정상',
   ).length;
@@ -169,6 +178,11 @@ function ObservatoryShell({ initialData }: { initialData: DashboardSnapshot }) {
   useEffect(() => {
     const syncFromLocation = () => {
       const fromHash = window.location.hash.slice(1);
+      if (fromHash === 'career') {
+        window.history.replaceState(window.history.state, '', '#today');
+        setSection('today');
+        return;
+      }
       if (isSectionKey(fromHash)) setSection(fromHash);
     };
     syncFromLocation();
@@ -648,7 +662,7 @@ function ObservatoryShell({ initialData }: { initialData: DashboardSnapshot }) {
     onSaveEconomicConsensus: saveEconomicConsensus,
     onSaveMacroReview: saveMacroReview,
     onCompleteMorning: completeMorning,
-    onOpenSource: (_id: string) => setSourceOpen(true),
+    onOpenSource: () => setSourceOpen(true),
   };
 
   return (
@@ -670,13 +684,13 @@ function ObservatoryShell({ initialData }: { initialData: DashboardSnapshot }) {
           >
             <span className="relative grid size-9 shrink-0 place-items-center rounded-md border border-primary/25 bg-primary/10 font-mono text-xs font-bold text-primary">
               WL
-              <span className="absolute -right-0.5 -top-0.5 size-2 rounded-full bg-emerald-400 ring-2 ring-sidebar" />
+              <span className="absolute -right-0.5 -top-0.5 size-2 rounded-full bg-success ring-2 ring-sidebar" />
             </span>
             <span className="min-w-0 group-data-[collapsible=icon]:hidden">
               <span className="block truncate text-[13px] font-semibold tracking-[0.08em] text-sidebar-foreground">
                 WORLD LENS
               </span>
-              <span className="block truncate font-mono text-[10px] text-sidebar-foreground/45">
+              <span className="block truncate font-mono text-[10px] text-muted-foreground">
                 PERSONAL INTELLIGENCE
               </span>
             </span>
@@ -697,7 +711,7 @@ function ObservatoryShell({ initialData }: { initialData: DashboardSnapshot }) {
             }
             onClick={toggleSidebar}
             className={cn(
-              'absolute z-30 hidden size-11 rounded-full border-sidebar-border bg-popover text-muted-foreground shadow-lg shadow-black/30 transition hover:scale-105 hover:border-primary/35 hover:bg-popover hover:text-primary md:inline-flex',
+              'absolute z-30 hidden size-11 rounded-full border-sidebar-border bg-popover text-muted-foreground shadow-lg shadow-foreground/5 transition hover:scale-105 hover:border-primary/35 hover:bg-popover hover:text-primary md:inline-flex',
               sidebarState === 'expanded'
                 ? '-right-[1.35rem] top-5'
                 : 'left-1/2 top-2 -translate-x-1/2',
@@ -715,7 +729,7 @@ function ObservatoryShell({ initialData }: { initialData: DashboardSnapshot }) {
             size="icon-lg"
             aria-label="메뉴 닫기"
             onClick={() => setOpenMobile(false)}
-            className="absolute right-2 top-4 size-11 text-sidebar-foreground/60 hover:bg-sidebar-accent hover:text-sidebar-foreground md:hidden"
+            className="absolute right-2 top-4 size-11 text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground md:hidden"
           >
             <X className="size-5" />
           </Button>
@@ -723,9 +737,6 @@ function ObservatoryShell({ initialData }: { initialData: DashboardSnapshot }) {
 
         <SidebarContent id="world-lens-sidebar-navigation" className="px-2">
           <SidebarGroup className="px-0">
-            <SidebarGroupLabel className="font-mono text-[9px] tracking-[0.18em] text-sidebar-foreground/35 group-data-[collapsible=icon]:hidden">
-              OBSERVATION DESK
-            </SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarMenu className="gap-1">
                 {navItems.map((item) => {
@@ -749,14 +760,14 @@ function ObservatoryShell({ initialData }: { initialData: DashboardSnapshot }) {
                           <span className="block text-[13px] font-medium">
                             {item.label}
                           </span>
-                          <span className="block truncate text-[10px] font-normal text-sidebar-foreground/42">
+                          <span className="block truncate text-[10px] font-normal text-muted-foreground">
                             {item.description}
                           </span>
                         </span>
                       </SidebarMenuButton>
-                      {item.id === 'today' && reviewedCount > 0 ? (
+                      {item.id === 'observations' && reviewedCount > 0 ? (
                         <SidebarMenuBadge className="font-mono text-[10px] text-primary group-data-[collapsible=icon]:hidden">
-                          {reviewedCount}/{data.signals.length}
+                          {reviewedCount}/{observationSignals.length}
                         </SidebarMenuBadge>
                       ) : null}
                     </SidebarMenuItem>
@@ -767,49 +778,75 @@ function ObservatoryShell({ initialData }: { initialData: DashboardSnapshot }) {
           </SidebarGroup>
         </SidebarContent>
 
-        <SidebarFooter className="p-3">
+        <SidebarFooter className="border-t border-sidebar-border/80 p-3">
+          <SidebarGroupLabel className="px-2 text-xs font-medium text-muted-foreground group-data-[collapsible=icon]:hidden">
+            모의매매
+          </SidebarGroupLabel>
           {/* oxlint-disable-next-line next/no-html-link-for-pages */}
-          <a href="/portfolio" className="mb-2 flex min-h-11 items-center gap-3 rounded-lg border border-primary/25 bg-primary/[0.06] px-3 text-sm text-primary transition hover:bg-primary/[0.1] group-data-[collapsible=icon]:justify-center" aria-label="내 모의계좌 열기">
-            <WalletCards className="size-4 shrink-0" /><span className="group-data-[collapsible=icon]:hidden">내 모의계좌 <span className="ml-1 text-xs text-muted-foreground">관제</span></span>
-          </a>
-          {/* oxlint-disable-next-line next/no-html-link-for-pages */}
-          <a href="/allocation" className="mb-2 flex min-h-11 items-center gap-3 rounded-lg border border-sidebar-border px-3 text-sm text-primary transition hover:bg-sidebar-accent group-data-[collapsible=icon]:justify-center" aria-label="맡겨두는 배분 계좌 열기">
-            <PieChart className="size-4 shrink-0" /><span className="group-data-[collapsible=icon]:hidden">배분 계좌 <span className="ml-1 text-xs text-muted-foreground">맡겨두기</span></span>
-          </a>
-          {/* oxlint-disable-next-line next/no-html-link-for-pages */}
-          <a href="/trading" className="mb-2 flex min-h-11 items-center gap-3 rounded-lg border border-sidebar-border px-3 text-sm text-primary transition hover:bg-sidebar-accent group-data-[collapsible=icon]:justify-center" aria-label="자동매매 실험실 열기">
-            <Bot className="size-4 shrink-0" /><span className="group-data-[collapsible=icon]:hidden">자동매매 실험실 <span className="ml-1 text-xs text-muted-foreground">모의</span></span>
-          </a>
-          <button
-            type="button"
-            aria-label="수집원 상태 열기"
-            onClick={() => setSourceOpen(true)}
-            className="flex min-h-14 w-full items-center gap-3 rounded-lg border border-sidebar-border bg-sidebar-accent/35 px-3 text-left outline-none transition hover:border-sidebar-ring/40 hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring/50 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:border-0 group-data-[collapsible=icon]:bg-transparent group-data-[collapsible=icon]:px-0"
+          <a
+            href="/portfolio"
+            className="flex min-h-10 items-center gap-3 rounded-lg px-2 text-sm transition hover:bg-sidebar-accent group-data-[collapsible=icon]:justify-center"
+            aria-label="내 모의계좌 열기"
           >
-            <span
-              className={cn(
-                'size-2 shrink-0 rounded-full',
-                data.mode === 'live'
-                  ? 'bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,.65)]'
-                  : data.mode === 'offline'
-                    ? 'bg-rose-400'
-                    : 'bg-amber-300',
-              )}
-            />
-            <span className="min-w-0 group-data-[collapsible=icon]:hidden">
-              <span className="block text-[11px] font-medium">
-                {data.mode === 'live'
-                  ? '수집 시스템 정상'
-                  : data.mode === 'offline'
-                    ? '수집 시스템 오프라인'
-                    : '일부 출처 확인 필요'}
-              </span>
-              <span className="block truncate font-mono text-[9px] text-sidebar-foreground/42">
-                {liveSourceCount}/{data.sources.length} SOURCES ·{' '}
-                {formatKstTime(data.generatedAt)}
-              </span>
+            <WalletCards className="size-4 shrink-0" />
+            <span className="group-data-[collapsible=icon]:hidden">
+              내 모의계좌
             </span>
-          </button>
+          </a>
+          {/* oxlint-disable-next-line next/no-html-link-for-pages */}
+          <a
+            href="/allocation"
+            className="flex min-h-10 items-center gap-3 rounded-lg px-2 text-sm transition hover:bg-sidebar-accent group-data-[collapsible=icon]:justify-center"
+            aria-label="맡겨두는 배분 계좌 열기"
+          >
+            <PieChart className="size-4 shrink-0" />
+            <span className="group-data-[collapsible=icon]:hidden">
+              배분 계좌
+            </span>
+          </a>
+          {/* oxlint-disable-next-line next/no-html-link-for-pages */}
+          <a
+            href="/trading"
+            className="flex min-h-10 items-center gap-3 rounded-lg px-2 text-sm transition hover:bg-sidebar-accent group-data-[collapsible=icon]:justify-center"
+            aria-label="자동매매 실험실 열기"
+          >
+            <Bot className="size-4 shrink-0" />
+            <span className="group-data-[collapsible=icon]:hidden">
+              자동매매 실험실
+            </span>
+          </a>
+          {section !== 'today' ? (
+            <button
+              type="button"
+              aria-label="수집원 상태 열기"
+              onClick={() => setSourceOpen(true)}
+              className="flex min-h-14 w-full items-center gap-3 rounded-lg border border-sidebar-border bg-sidebar-accent/35 px-3 text-left outline-none transition hover:border-sidebar-ring/40 hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring/50 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:border-0 group-data-[collapsible=icon]:bg-transparent group-data-[collapsible=icon]:px-0"
+            >
+              <span
+                className={cn(
+                  'size-2 shrink-0 rounded-full',
+                  data.mode === 'live'
+                    ? 'bg-success ring-4 ring-success/10'
+                    : data.mode === 'offline'
+                      ? 'bg-destructive'
+                      : 'bg-warning',
+                )}
+              />
+              <span className="min-w-0 group-data-[collapsible=icon]:hidden">
+                <span className="block text-[11px] font-medium">
+                  {data.mode === 'live'
+                    ? '수집 시스템 정상'
+                    : data.mode === 'offline'
+                      ? '수집 시스템 오프라인'
+                      : '일부 출처 확인 필요'}
+                </span>
+                <span className="block truncate font-mono text-[9px] text-muted-foreground">
+                  {liveSourceCount}/{data.sources.length} SOURCES ·{' '}
+                  {formatKstTime(data.generatedAt)}
+                </span>
+              </span>
+            </button>
+          ) : null}
         </SidebarFooter>
       </Sidebar>
 
@@ -826,10 +863,14 @@ function ObservatoryShell({ initialData }: { initialData: DashboardSnapshot }) {
               <Menu />
             </Button>
             <div className="hidden items-center gap-2 text-xs sm:flex">
-              <span className="font-mono text-[10px] tracking-[0.16em] text-primary">
-                {navItems.find((item) => item.id === section)?.index}
-              </span>
-              <Separator orientation="vertical" className="h-3.5" />
+              {section !== 'today' ? (
+                <>
+                  <span className="font-mono text-[10px] tracking-[0.16em] text-primary">
+                    {navItems.find((item) => item.id === section)?.index}
+                  </span>
+                  <Separator orientation="vertical" className="h-3.5" />
+                </>
+              ) : null}
               <span className="text-muted-foreground">{meta.title}</span>
             </div>
             <span className="truncate text-sm font-semibold sm:hidden">
@@ -842,7 +883,7 @@ function ObservatoryShell({ initialData }: { initialData: DashboardSnapshot }) {
               <button
                 type="button"
                 onClick={() => void flushPending()}
-                className="hidden h-8 items-center gap-1.5 rounded-md border border-amber-400/20 bg-amber-400/[0.07] px-2.5 font-mono text-[10px] text-amber-200 sm:flex"
+                className="hidden h-8 items-center gap-1.5 rounded-md border border-primary/20 bg-primary/[0.07] px-2.5 font-mono text-[10px] text-primary sm:flex"
               >
                 <WifiOff className="size-3" />
                 {workspace.pendingActions.length} SYNC
@@ -891,26 +932,30 @@ function ObservatoryShell({ initialData }: { initialData: DashboardSnapshot }) {
         </header>
 
         <main className="mx-auto w-full max-w-[1480px] flex-1 px-4 pb-28 pt-7 sm:px-6 lg:px-9 lg:pb-12 lg:pt-9">
-          <div className="mb-5 flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-3 font-mono text-[10px] text-muted-foreground">
-            <span>{data.observationDate} KST</span>
-            <button
-              type="button"
-              onClick={() => setSourceOpen(true)}
-              className="flex items-center gap-1.5 transition hover:text-foreground"
-            >
-              <DatabaseZap className="size-3" />
-              {data.signals.length} SIGNALS · {data.events.length} EVENTS ·{' '}
-              {data.metrics.length} METRICS
-            </button>
-          </div>
+          {section !== 'today' && section !== 'observations' ? (
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-3 font-mono text-[10px] text-muted-foreground">
+              <span>{data.observationDate} KST</span>
+              <button
+                type="button"
+                onClick={() => setSourceOpen(true)}
+                className="flex items-center gap-1.5 transition hover:text-foreground"
+              >
+                <DatabaseZap className="size-3" />
+                {data.signals.length} SIGNALS · {data.events.length} EVENTS ·{' '}
+                {data.metrics.length} METRICS
+              </button>
+            </div>
+          ) : null}
 
-          {data.mode !== 'live' ? (
+          {section !== 'today' &&
+          section !== 'observations' &&
+          data.mode !== 'live' ? (
             <div
               className={cn(
                 'mb-6 flex items-start gap-3 rounded-lg border px-4 py-3 text-sm',
                 data.mode === 'offline'
-                  ? 'border-rose-400/20 bg-rose-400/[0.06] text-rose-100'
-                  : 'border-amber-400/20 bg-amber-400/[0.06] text-amber-100',
+                  ? 'border-destructive/20 bg-destructive/[0.06] text-destructive'
+                  : 'border-warning/20 bg-warning/[0.06] text-warning',
               )}
             >
               {data.mode === 'offline' ? (
@@ -924,7 +969,7 @@ function ObservatoryShell({ initialData }: { initialData: DashboardSnapshot }) {
                     ? '실제 수집 서버에 연결되지 않았습니다.'
                     : '실제 데이터는 연결됐지만 일부 출처를 확인해야 합니다.'}
                 </p>
-                <p className="mt-0.5 text-xs leading-5 opacity-70">
+                <p className="mt-0.5 text-xs leading-5 text-muted-foreground">
                   {data.disclaimer}
                 </p>
               </div>
@@ -945,7 +990,22 @@ function ObservatoryShell({ initialData }: { initialData: DashboardSnapshot }) {
             </div>
           ) : null}
 
-          {section === 'today' ? <TodayView {...sharedViewProps} /> : null}
+          {section === 'today' ? (
+            <MorningView
+              data={data}
+              signals={observationSignals}
+              workspace={workspace}
+              onOpenSignal={openSignal}
+              onNavigate={navigate}
+            />
+          ) : null}
+          {section === 'observations' ? (
+            <TodayView
+              {...sharedViewProps}
+              signals={observationSignals}
+              reviewedCount={reviewedCount}
+            />
+          ) : null}
           {section === 'world' ? <WorldView {...sharedViewProps} /> : null}
           {section === 'market' ? <MarketView {...sharedViewProps} /> : null}
           {section === 'field' ? <FieldView {...sharedViewProps} /> : null}
@@ -954,7 +1014,7 @@ function ObservatoryShell({ initialData }: { initialData: DashboardSnapshot }) {
 
         <nav
           aria-label="모바일 주요 메뉴"
-          className="fixed inset-x-3 bottom-3 z-40 grid grid-cols-5 rounded-xl border border-border/90 bg-popover/95 p-1.5 shadow-2xl shadow-black/40 backdrop-blur-xl md:hidden"
+          className="fixed inset-x-3 bottom-3 z-40 grid grid-cols-6 rounded-xl border border-border/90 bg-popover/95 p-1.5 shadow-2xl shadow-foreground/10 backdrop-blur-xl md:hidden"
         >
           {navItems.map((item) => {
             const Icon = item.icon;
@@ -978,8 +1038,8 @@ function ObservatoryShell({ initialData }: { initialData: DashboardSnapshot }) {
         </nav>
 
         {notice ? (
-          <output className="fixed bottom-20 left-1/2 z-[70] flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2 rounded-lg border border-border bg-popover px-3.5 py-2.5 text-xs text-popover-foreground shadow-2xl shadow-black/40 md:bottom-5">
-            <CheckCircle2 className="size-3.5 shrink-0 text-emerald-400" />
+          <output className="fixed bottom-20 left-1/2 z-[70] flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2 rounded-lg border border-border bg-popover px-3.5 py-2.5 text-xs text-popover-foreground shadow-2xl shadow-foreground/10 md:bottom-5">
+            <CheckCircle2 className="size-3.5 shrink-0 text-success" />
             <span>{notice}</span>
           </output>
         ) : null}

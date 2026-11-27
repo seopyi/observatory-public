@@ -91,17 +91,17 @@ const markOptions: Array<{
   {
     value: 'important',
     label: '중요',
-    activeClass: 'border-amber-300/45 bg-amber-300/12 text-amber-100',
+    activeClass: 'border-primary/45 bg-primary/12 text-primary',
   },
   {
     value: 'verify',
     label: '검증',
-    activeClass: 'border-cyan-300/45 bg-cyan-300/12 text-cyan-100',
+    activeClass: 'border-info/45 bg-info/12 text-info',
   },
   {
     value: 'irrelevant',
     label: '제외',
-    activeClass: 'border-slate-400/30 bg-slate-400/10 text-slate-300',
+    activeClass: 'border-border bg-muted text-foreground',
   },
 ];
 
@@ -130,15 +130,15 @@ export function SignalDetailSheet({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         showCloseButton={false}
-        className="max-h-[calc(100dvh-1rem)] w-[calc(100vw-1rem)] max-w-none grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden border border-white/10 bg-[#09111f] p-0 text-slate-100 shadow-2xl shadow-black/60 sm:max-h-[88dvh] sm:w-[min(1120px,calc(100vw-3rem))] sm:max-w-none sm:rounded-2xl"
+        className="max-h-[calc(100dvh-1rem)] w-[calc(100vw-1rem)] max-w-none grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden border border-border bg-card p-0 text-foreground shadow-2xl shadow-foreground/15 sm:max-h-[88dvh] sm:w-[min(1120px,calc(100vw-3rem))] sm:max-w-none sm:rounded-2xl"
       >
-        <DialogHeader className="relative border-b border-white/10 px-5 py-5 pr-16 text-left sm:px-7 sm:py-6 sm:pr-20">
+        <DialogHeader className="relative border-b border-border px-5 py-5 pr-16 text-left sm:px-7 sm:py-6 sm:pr-20">
           <div className="mb-3 flex flex-wrap items-center gap-2">
             {signal ? (
               <>
                 <Badge
                   variant="outline"
-                  className="border-amber-300/25 bg-amber-300/8 text-amber-200"
+                  className="border-primary/25 bg-primary/8 text-primary"
                 >
                   {signal.role}
                 </Badge>
@@ -148,16 +148,16 @@ export function SignalDetailSheet({
                 >
                   {signal.state}
                 </Badge>
-                <span className="font-mono text-[11px] tracking-[0.16em] text-slate-500">
+                <span className="font-mono text-[11px] tracking-[0.16em] text-muted-foreground">
                   PRIORITY {signal.confidence}
                 </span>
               </>
             ) : null}
           </div>
-          <DialogTitle className="max-w-4xl break-words text-xl leading-snug font-semibold text-slate-50 sm:text-2xl">
+          <DialogTitle className="max-w-4xl break-words text-xl leading-snug font-semibold text-foreground sm:text-2xl">
             {signal?.title ?? '신호 상세'}
           </DialogTitle>
-          <DialogDescription className="mt-2 text-sm leading-6 text-slate-400">
+          <DialogDescription className="mt-2 text-sm leading-6 text-muted-foreground">
             {signal
               ? signal.themeName + ' · 갱신 ' + signal.updatedAt
               : '선택된 신호가 없습니다.'}
@@ -168,7 +168,7 @@ export function SignalDetailSheet({
                 type="button"
                 variant="ghost"
                 size="icon-lg"
-                className="absolute right-3 top-3 size-11 rounded-full text-slate-400 hover:bg-white/[0.07] hover:text-slate-50 sm:right-5 sm:top-5"
+                className="absolute right-3 top-3 size-11 rounded-full text-muted-foreground hover:bg-muted/60 hover:text-foreground sm:right-5 sm:top-5"
               />
             }
           >
@@ -189,17 +189,17 @@ export function SignalDetailSheet({
                   <section aria-labelledby="signal-evidence-heading">
                     <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
                       <div>
-                        <p className="font-mono text-xs tracking-[0.16em] text-slate-500">
+                        <p className="font-mono text-xs tracking-[0.16em] text-muted-foreground">
                           SOURCE TRAIL
                         </p>
                         <h3
                           id="signal-evidence-heading"
-                          className="mt-1 text-base font-semibold text-slate-100"
+                          className="mt-1 text-base font-semibold text-foreground"
                         >
                           근거 {signal.evidence.length}건
                         </h3>
                       </div>
-                      <span className="text-xs text-slate-500">
+                      <span className="text-xs text-muted-foreground">
                         주장과 사실을 구분해 표시
                       </span>
                     </div>
@@ -216,24 +216,24 @@ export function SignalDetailSheet({
                             )}
                           >
                             <div className="flex flex-wrap items-center gap-2 text-xs">
-                              <span className="font-medium text-slate-200">
+                              <span className="font-medium text-foreground">
                                 {evidenceLabels[item.kind]}
                               </span>
-                              <span className="text-slate-600">/</span>
-                              <span className="text-slate-400">
+                              <span className="text-muted-foreground">/</span>
+                              <span className="text-muted-foreground">
                                 확실성 {item.certainty}
                               </span>
-                              <span className="w-full font-mono text-xs text-slate-500 sm:ml-auto sm:w-auto">
+                              <span className="w-full font-mono text-xs text-muted-foreground sm:ml-auto sm:w-auto">
                                 {item.observedAt}
                               </span>
                             </div>
-                            <h4 className="mt-3 break-words text-base font-semibold leading-7 text-slate-100">
+                            <h4 className="mt-3 break-words text-base font-semibold leading-7 text-foreground">
                               {item.title}
                             </h4>
-                            <p className="mt-1 break-words text-sm text-slate-400">
+                            <p className="mt-1 break-words text-sm text-muted-foreground">
                               {item.source}
                             </p>
-                            <p className="mt-3 break-words text-sm leading-6 text-slate-300">
+                            <p className="mt-3 break-words text-sm leading-6 text-foreground">
                               {item.detail}
                             </p>
                             {externalUrl ? (
@@ -241,7 +241,7 @@ export function SignalDetailSheet({
                                 href={externalUrl}
                                 target="_blank"
                                 rel="noreferrer"
-                                className="mt-3 inline-flex min-h-11 items-center gap-1.5 rounded-md text-sm font-medium text-cyan-300 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300/50 sm:min-h-9"
+                                className="mt-3 inline-flex min-h-11 items-center gap-1.5 rounded-md text-sm font-medium text-info underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info/50 sm:min-h-9"
                               >
                                 원문 열기
                                 <ArrowUpRight className="size-3.5" />
@@ -254,7 +254,7 @@ export function SignalDetailSheet({
                   </section>
                 </div>
 
-                <aside className="min-w-0 space-y-3 border-t border-white/10 pt-6 lg:border-l lg:border-t-0 lg:pl-7 lg:pt-0">
+                <aside className="min-w-0 space-y-3 border-t border-border pt-6 lg:border-l lg:border-t-0 lg:pl-7 lg:pt-0">
                   <DetailBlock label="요약" icon={FileText} compact>
                     <p className="break-words">{signal.summary}</p>
                   </DetailBlock>
@@ -279,15 +279,15 @@ export function SignalDetailSheet({
                   </DetailBlock>
 
                   {signal.marketLink || signal.fieldLink ? (
-                    <section className="rounded-xl border border-white/10 bg-white/[0.025] p-4">
-                      <p className="font-mono text-xs tracking-[0.16em] text-slate-500">
+                    <section className="rounded-xl border border-border bg-muted/60 p-4">
+                      <p className="font-mono text-xs tracking-[0.16em] text-muted-foreground">
                         이어서 확인
                       </p>
                       <div className="mt-3 grid gap-2">
                         {signal.marketLink ? (
                           <Button
                             variant="outline"
-                            className="min-h-11 justify-start border-white/10 bg-transparent text-slate-200 hover:bg-white/[0.06]"
+                            className="min-h-11 justify-start border-border bg-transparent text-foreground hover:bg-muted/60"
                             onClick={() => {
                               onOpenChange(false);
                               onNavigate('market');
@@ -299,7 +299,7 @@ export function SignalDetailSheet({
                         {signal.fieldLink ? (
                           <Button
                             variant="outline"
-                            className="min-h-11 justify-start border-white/10 bg-transparent text-slate-200 hover:bg-white/[0.06]"
+                            className="min-h-11 justify-start border-border bg-transparent text-foreground hover:bg-muted/60"
                             onClick={() => {
                               onOpenChange(false);
                               onNavigate('field');
@@ -315,10 +315,10 @@ export function SignalDetailSheet({
               </div>
             </ScrollArea>
 
-            <div className="border-t border-white/10 bg-[#09111f]/95 px-5 py-4 pb-[max(1rem,env(safe-area-inset-bottom))] backdrop-blur sm:px-7">
+            <div className="border-t border-border bg-card px-5 py-4 pb-[max(1rem,env(safe-area-inset-bottom))] backdrop-blur sm:px-7">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
                 <div
-                  className="grid grid-cols-3 gap-1 rounded-lg border border-white/10 bg-black/15 p-1 sm:w-auto"
+                  className="grid grid-cols-3 gap-1 rounded-lg border border-border bg-background p-1 sm:w-auto"
                   aria-label="신호 판정"
                 >
                   {markOptions.map((option) => (
@@ -327,7 +327,7 @@ export function SignalDetailSheet({
                       type="button"
                       variant="ghost"
                       className={cn(
-                        'h-11 border border-transparent px-4 text-sm text-slate-400 sm:h-9',
+                        'h-11 border border-transparent px-4 text-sm text-muted-foreground sm:h-9',
                         mark === option.value && option.activeClass,
                       )}
                       aria-pressed={mark === option.value}
@@ -340,11 +340,11 @@ export function SignalDetailSheet({
                 <Button
                   type="button"
                   variant="outline"
-                  className="min-h-11 w-full border-white/10 bg-transparent text-slate-100 sm:ml-auto sm:w-auto"
+                  className="min-h-11 w-full border-border bg-transparent text-foreground sm:ml-auto sm:w-auto"
                   onClick={onToggleSaved}
                 >
                   {saved ? (
-                    <BookmarkCheck className="size-4 text-amber-300" />
+                    <BookmarkCheck className="size-4 text-primary" />
                   ) : (
                     <Bookmark className="size-4" />
                   )}
@@ -380,10 +380,10 @@ function DetailBlock({
         'rounded-xl border p-4',
         compact ? 'h-full' : '',
         tone === 'amber'
-          ? 'border-amber-300/20 bg-amber-300/[0.055]'
+          ? 'border-primary/20 bg-primary/[0.055]'
           : tone === 'rose'
-            ? 'border-rose-300/20 bg-rose-300/[0.045]'
-            : 'border-white/10 bg-white/[0.025]',
+            ? 'border-destructive/20 bg-destructive/[0.045]'
+            : 'border-border bg-muted/60',
       )}
     >
       <div className="mb-2 flex items-center gap-2">
@@ -391,17 +391,17 @@ function DetailBlock({
           className={cn(
             'size-3.5',
             tone === 'amber'
-              ? 'text-amber-300'
+              ? 'text-primary'
               : tone === 'rose'
-                ? 'text-rose-300'
-                : 'text-cyan-300',
+                ? 'text-destructive'
+                : 'text-info',
           )}
         />
-        <h3 className="font-mono text-[10px] tracking-[0.18em] text-slate-500">
+        <h3 className="font-mono text-[10px] tracking-[0.18em] text-muted-foreground">
           {label}
         </h3>
       </div>
-      <div className="text-sm leading-6 text-slate-300">{children}</div>
+      <div className="text-sm leading-6 text-foreground">{children}</div>
     </section>
   );
 }
@@ -425,19 +425,19 @@ export function SourceStatusSheet({
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side="right"
-        className="w-full border-white/10 bg-[#09111f] p-0 text-slate-100 sm:max-w-lg"
+        className="w-full border-border bg-card p-0 text-foreground sm:max-w-lg"
       >
-        <SheetHeader className="border-b border-white/10 px-5 py-5 pr-14 sm:px-7">
-          <div className="mb-3 flex items-center gap-2 text-cyan-300">
+        <SheetHeader className="border-b border-border px-5 py-5 pr-14 sm:px-7">
+          <div className="mb-3 flex items-center gap-2 text-info">
             <ServerCog className="size-4" />
             <span className="font-mono text-[10px] tracking-[0.2em]">
               SOURCE HEALTH
             </span>
           </div>
-          <SheetTitle className="text-xl font-semibold text-slate-50">
+          <SheetTitle className="text-xl font-semibold text-foreground">
             수집원 상태
           </SheetTitle>
-          <SheetDescription className="mt-2 leading-6 text-slate-400">
+          <SheetDescription className="mt-2 leading-6 text-muted-foreground">
             {snapshot.sources.length}개 수집원 중 {activeCount}개가 정상입니다.
             마지막 스냅샷은 {formatKstDateTime(snapshot.generatedAt)}에
             만들어졌습니다.
@@ -465,11 +465,11 @@ export function SourceStatusSheet({
             </section>
 
             {snapshot.mode !== 'live' || snapshot.disclaimer ? (
-              <div className="rounded-xl border border-amber-300/20 bg-amber-300/[0.055] p-4">
-                <p className="text-xs font-medium text-amber-200">
+              <div className="rounded-xl border border-primary/20 bg-primary/[0.055] p-4">
+                <p className="text-xs font-medium text-primary">
                   데이터 상태 안내
                 </p>
-                <p className="mt-1.5 text-sm leading-6 text-slate-300">
+                <p className="mt-1.5 text-sm leading-6 text-foreground">
                   {snapshot.disclaimer}
                 </p>
               </div>
@@ -479,7 +479,7 @@ export function SourceStatusSheet({
               {snapshot.sources.map((source) => (
                 <article
                   key={source.id}
-                  className="rounded-xl border border-white/10 bg-white/[0.025] p-4"
+                  className="rounded-xl border border-border bg-muted/60 p-4"
                 >
                   <div className="flex items-start gap-3">
                     <div
@@ -492,7 +492,7 @@ export function SourceStatusSheet({
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="truncate text-sm font-semibold text-slate-100">
+                        <h3 className="truncate text-sm font-semibold text-foreground">
                           {source.name}
                         </h3>
                         <Badge
@@ -501,11 +501,11 @@ export function SourceStatusSheet({
                         >
                           {source.state}
                         </Badge>
-                        <span className="font-mono text-[10px] text-slate-500">
+                        <span className="font-mono text-[10px] text-muted-foreground">
                           {source.method}
                         </span>
                       </div>
-                      <p className="mt-2 text-xs leading-5 text-slate-400">
+                      <p className="mt-2 text-xs leading-5 text-muted-foreground">
                         마지막 확인 · {source.lastChecked}
                         {typeof source.itemCount === 'number'
                           ? ' · 수집 ' +
@@ -514,7 +514,7 @@ export function SourceStatusSheet({
                           : ''}
                       </p>
                       {source.detail ? (
-                        <p className="mt-2 text-sm leading-6 text-slate-300">
+                        <p className="mt-2 text-sm leading-6 text-foreground">
                           {source.detail}
                         </p>
                       ) : null}
@@ -540,12 +540,12 @@ function StatusMetric({
   icon: typeof Database;
 }) {
   return (
-    <div className="rounded-xl border border-white/10 bg-white/[0.025] p-3">
-      <Icon className="size-3.5 text-cyan-300" />
-      <p className="mt-3 font-mono text-[9px] tracking-[0.16em] text-slate-500">
+    <div className="rounded-xl border border-border bg-muted/60 p-3">
+      <Icon className="size-3.5 text-info" />
+      <p className="mt-3 font-mono text-[9px] tracking-[0.16em] text-muted-foreground">
         {label}
       </p>
-      <p className="mt-1 truncate text-sm font-semibold text-slate-100">
+      <p className="mt-1 truncate text-sm font-semibold text-foreground">
         {value}
       </p>
     </div>
@@ -607,17 +607,17 @@ export function GlobalSearchDialog({
       onOpenChange={onOpenChange}
       title="전체 관측 기록 검색"
       description="신호, 주제, 시장 지표, 행사, 메모와 가설을 검색합니다."
-      className="top-[12vh] max-h-[76vh] max-w-[calc(100%-1.5rem)] translate-y-0 border border-white/10 bg-[#09111f] text-slate-100 shadow-2xl shadow-black/40 sm:max-w-2xl"
+      className="top-[12vh] max-h-[76vh] max-w-[calc(100%-1.5rem)] translate-y-0 border border-border bg-card text-foreground shadow-2xl shadow-foreground/10 sm:max-w-2xl"
     >
-      <Command className="rounded-xl bg-transparent text-slate-100">
-        <div className="border-b border-white/10 p-2">
+      <Command className="rounded-xl bg-transparent text-foreground">
+        <div className="border-b border-border p-2">
           <CommandInput
             placeholder="세상 구조 전체에서 검색…"
-            className="h-10 text-base text-slate-100 placeholder:text-slate-600"
+            className="h-10 text-base text-foreground placeholder:text-muted-foreground"
           />
         </div>
         <CommandList className="max-h-[60vh] py-2">
-          <CommandEmpty className="py-12 text-slate-500">
+          <CommandEmpty className="py-12 text-muted-foreground">
             일치하는 기록이 없습니다.
           </CommandEmpty>
 
@@ -637,7 +637,7 @@ export function GlobalSearchDialog({
             ))}
           </SearchGroup>
 
-          <CommandSeparator className="bg-white/10" />
+          <CommandSeparator className="bg-muted/60" />
           <SearchGroup heading="구조 주제">
             {snapshot.themes.map((theme) => (
               <SearchItem
@@ -659,7 +659,7 @@ export function GlobalSearchDialog({
             ))}
           </SearchGroup>
 
-          <CommandSeparator className="bg-white/10" />
+          <CommandSeparator className="bg-muted/60" />
           <SearchGroup heading="경제 일정">
             {snapshot.economicEvents.map((event) => (
               <SearchItem
@@ -679,7 +679,7 @@ export function GlobalSearchDialog({
             ))}
           </SearchGroup>
 
-          <CommandSeparator className="bg-white/10" />
+          <CommandSeparator className="bg-muted/60" />
           <SearchGroup heading="시장·거시 지표">
             {snapshot.marketAssets.map((asset) => (
               <SearchItem
@@ -709,7 +709,7 @@ export function GlobalSearchDialog({
             ))}
           </SearchGroup>
 
-          <CommandSeparator className="bg-white/10" />
+          <CommandSeparator className="bg-muted/60" />
           <SearchGroup heading="현장 행사">
             {snapshot.events.map((event) => (
               <SearchItem
@@ -731,7 +731,7 @@ export function GlobalSearchDialog({
 
           {notes.length ? (
             <>
-              <CommandSeparator className="bg-white/10" />
+              <CommandSeparator className="bg-muted/60" />
               <SearchGroup heading="나의 메모">
                 {notes.map((note) => (
                   <SearchItem
@@ -748,7 +748,7 @@ export function GlobalSearchDialog({
             </>
           ) : null}
 
-          <CommandSeparator className="bg-white/10" />
+          <CommandSeparator className="bg-muted/60" />
           <SearchGroup heading="가설">
             {snapshot.theses.map((thesis) => (
               <SearchItem
@@ -781,15 +781,15 @@ export function GlobalSearchDialog({
             ))}
           </SearchGroup>
         </CommandList>
-        <div className="flex items-center gap-4 border-t border-white/10 px-4 py-2.5 font-mono text-[10px] text-slate-500">
+        <div className="flex items-center gap-4 border-t border-border px-4 py-2.5 font-mono text-[10px] text-muted-foreground">
           <span className="inline-flex items-center gap-1.5">
-            <kbd className="rounded border border-white/10 bg-white/[0.04] px-1.5 py-0.5">
+            <kbd className="rounded border border-border bg-muted/60 px-1.5 py-0.5">
               ↑↓
             </kbd>
             이동
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <kbd className="rounded border border-white/10 bg-white/[0.04] px-1.5 py-0.5">
+            <kbd className="rounded border border-border bg-muted/60 px-1.5 py-0.5">
               ↵
             </kbd>
             열기
@@ -814,7 +814,7 @@ function SearchGroup({
   return (
     <CommandGroup
       heading={heading}
-      className="px-1 py-1 text-slate-100 **:[[cmdk-group-heading]]:font-mono **:[[cmdk-group-heading]]:tracking-[0.14em] **:[[cmdk-group-heading]]:text-slate-500"
+      className="px-1 py-1 text-foreground **:[[cmdk-group-heading]]:font-mono **:[[cmdk-group-heading]]:tracking-[0.14em] **:[[cmdk-group-heading]]:text-muted-foreground"
     >
       {children}
     </CommandGroup>
@@ -840,18 +840,18 @@ function SearchItem({
     <CommandItem
       value={value}
       onSelect={onSelect}
-      className="min-h-14 gap-3 px-3 py-2.5 text-slate-200 data-selected:bg-white/[0.07] data-selected:text-white"
+      className="min-h-14 gap-3 px-3 py-2.5 text-foreground data-selected:bg-muted/60 data-selected:text-foreground"
     >
-      <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.025] text-cyan-300">
+      <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-muted/60 text-info">
         <Icon className="size-3.5" />
       </span>
       <span className="min-w-0 flex-1">
         <span className="block truncate text-sm font-medium">{title}</span>
-        <span className="mt-0.5 block truncate text-xs text-slate-500">
+        <span className="mt-0.5 block truncate text-xs text-muted-foreground">
           {meta}
         </span>
       </span>
-      <CommandShortcut className="hidden text-[9px] text-slate-600 sm:block">
+      <CommandShortcut className="hidden text-[9px] text-muted-foreground sm:block">
         {shortcut}
       </CommandShortcut>
     </CommandItem>
@@ -900,26 +900,26 @@ function QuickCaptureForm({
   }
 
   return (
-    <DialogContent className="border-white/10 bg-[#0a1322] p-0 text-slate-100 shadow-2xl shadow-black/40 sm:max-w-lg">
+    <DialogContent className="border-border bg-card p-0 text-foreground shadow-2xl shadow-foreground/10 sm:max-w-lg">
       <form onSubmit={submit}>
-        <DialogHeader className="border-b border-white/10 px-5 py-5 pr-12 sm:px-6">
-          <div className="mb-2 flex items-center gap-2 text-amber-300">
+        <DialogHeader className="border-b border-border px-5 py-5 pr-12 sm:px-6">
+          <div className="mb-2 flex items-center gap-2 text-primary">
             <MessageSquareText className="size-4" />
             <span className="font-mono text-[10px] tracking-[0.2em]">
               QUICK CAPTURE
             </span>
           </div>
-          <DialogTitle className="text-xl font-semibold text-slate-50">
+          <DialogTitle className="text-xl font-semibold text-foreground">
             생각을 잃기 전에 기록
           </DialogTitle>
-          <DialogDescription className="mt-1 leading-6 text-slate-400">
+          <DialogDescription className="mt-1 leading-6 text-muted-foreground">
             정답보다 질문, 관찰, 가설을 짧게 남깁니다.
           </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-5 px-5 py-6 sm:px-6">
           <div className="space-y-2">
-            <Label htmlFor={kindId} className="text-xs text-slate-300">
+            <Label htmlFor={kindId} className="text-xs text-foreground">
               기록 종류
             </Label>
             <select
@@ -928,17 +928,17 @@ function QuickCaptureForm({
               onChange={(event) =>
                 setKind(event.target.value as QuickNote['kind'])
               }
-              className="h-10 w-full rounded-lg border border-white/10 bg-black/20 px-3 text-sm text-slate-100 outline-none focus:border-cyan-300/50 focus:ring-2 focus:ring-cyan-300/15"
+              className="h-10 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground outline-none focus:border-info/50 focus:ring-2 focus:ring-info/15"
             >
               {noteKinds.map((item) => (
-                <option key={item} value={item} className="bg-[#0a1322]">
+                <option key={item} value={item} className="bg-card">
                   {item}
                 </option>
               ))}
             </select>
           </div>
           <div className="space-y-2">
-            <Label htmlFor={textId} className="text-xs text-slate-300">
+            <Label htmlFor={textId} className="text-xs text-foreground">
               내용
             </Label>
             <Textarea
@@ -947,19 +947,19 @@ function QuickCaptureForm({
               onChange={(event) => setText(event.target.value)}
               placeholder="무엇을 보았고, 무엇이 아직 불확실한가?"
               rows={7}
-              className="min-h-36 resize-none border-white/10 bg-black/20 text-sm leading-6 text-slate-100 placeholder:text-slate-600 focus-visible:border-cyan-300/50 focus-visible:ring-cyan-300/15"
+              className="min-h-36 resize-none border-border bg-background text-sm leading-6 text-foreground placeholder:text-muted-foreground focus-visible:border-info/50 focus-visible:ring-info/15"
             />
-            <p className="text-right font-mono text-[10px] text-slate-600">
+            <p className="text-right font-mono text-[10px] text-muted-foreground">
               {text.trim().length} CHAR
             </p>
           </div>
         </div>
 
-        <DialogFooter className="m-0 border-white/10 bg-white/[0.02] px-5 py-4 sm:px-6">
+        <DialogFooter className="m-0 border-border bg-muted/60 px-5 py-4 sm:px-6">
           <Button
             type="button"
             variant="ghost"
-            className="text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
+            className="text-muted-foreground hover:bg-muted/60 hover:text-foreground"
             onClick={() => onOpenChange(false)}
           >
             취소
@@ -967,7 +967,7 @@ function QuickCaptureForm({
           <Button
             type="submit"
             disabled={!text.trim()}
-            className="bg-amber-300 text-slate-950 hover:bg-amber-200"
+            className="bg-primary text-primary-foreground hover:bg-primary/90"
           >
             기록 저장
           </Button>
@@ -1063,26 +1063,26 @@ function ThesisEditorForm({
   }
 
   return (
-    <DialogContent className="max-h-[90vh] overflow-y-auto border-white/10 bg-[#0a1322] p-0 text-slate-100 shadow-2xl shadow-black/40 sm:max-w-2xl">
+    <DialogContent className="max-h-[90vh] overflow-y-auto border-border bg-card p-0 text-foreground shadow-2xl shadow-foreground/10 sm:max-w-2xl">
       <form onSubmit={submit}>
-        <DialogHeader className="border-b border-white/10 px-5 py-5 pr-12 sm:px-6">
-          <div className="mb-2 flex items-center gap-2 text-cyan-300">
+        <DialogHeader className="border-b border-border px-5 py-5 pr-12 sm:px-6">
+          <div className="mb-2 flex items-center gap-2 text-info">
             <Lightbulb className="size-4" />
             <span className="font-mono text-[10px] tracking-[0.2em]">
               THESIS LOG
             </span>
           </div>
-          <DialogTitle className="text-xl font-semibold text-slate-50">
+          <DialogTitle className="text-xl font-semibold text-foreground">
             {initialThesis ? '가설 수정' : '새 가설 만들기'}
           </DialogTitle>
-          <DialogDescription className="mt-1 leading-6 text-slate-400">
+          <DialogDescription className="mt-1 leading-6 text-muted-foreground">
             주장과 반증 조건을 함께 기록해야 나중에 판단을 검토할 수 있습니다.
           </DialogDescription>
         </DialogHeader>
 
         <div className="grid gap-5 px-5 py-6 sm:grid-cols-2 sm:px-6">
           <div className="space-y-2 sm:col-span-2">
-            <Label htmlFor={titleId} className="text-xs text-slate-300">
+            <Label htmlFor={titleId} className="text-xs text-foreground">
               가설 이름
             </Label>
             <Input
@@ -1095,12 +1095,12 @@ function ThesisEditorForm({
                 }))
               }
               placeholder="한 문장으로 다시 찾기 쉬운 이름"
-              className="border-white/10 bg-black/20 text-slate-100 placeholder:text-slate-600 focus-visible:border-cyan-300/50 focus-visible:ring-cyan-300/15"
+              className="border-border bg-background text-foreground placeholder:text-muted-foreground focus-visible:border-info/50 focus-visible:ring-info/15"
             />
           </div>
 
           <div className="space-y-2">
-            <Label htmlFor={themeId} className="text-xs text-slate-300">
+            <Label htmlFor={themeId} className="text-xs text-foreground">
               연결 주제
             </Label>
             <select
@@ -1112,16 +1112,16 @@ function ThesisEditorForm({
                   themeId: event.target.value,
                 }))
               }
-              className="h-10 w-full rounded-lg border border-white/10 bg-black/20 px-3 text-sm text-slate-100 outline-none focus:border-cyan-300/50 focus:ring-2 focus:ring-cyan-300/15"
+              className="h-10 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground outline-none focus:border-info/50 focus:ring-2 focus:ring-info/15"
             >
-              <option value="" className="bg-[#0a1322]">
+              <option value="" className="bg-card">
                 연결 주제 없음
               </option>
               {themes.map((theme) => (
                 <option
                   key={theme.id}
                   value={theme.id}
-                  className="bg-[#0a1322]"
+                  className="bg-card"
                 >
                   {theme.name}
                 </option>
@@ -1131,10 +1131,10 @@ function ThesisEditorForm({
 
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-3">
-              <Label htmlFor={confidenceId} className="text-xs text-slate-300">
+              <Label htmlFor={confidenceId} className="text-xs text-foreground">
                 현재 확신
               </Label>
-              <span className="font-mono text-xs text-amber-300">
+              <span className="font-mono text-xs text-primary">
                 {draft.confidence}%
               </span>
             </div>
@@ -1156,7 +1156,7 @@ function ThesisEditorForm({
           </div>
 
           <div className="space-y-2 sm:col-span-2">
-            <Label htmlFor={statementId} className="text-xs text-slate-300">
+            <Label htmlFor={statementId} className="text-xs text-foreground">
               현재 주장
             </Label>
             <Textarea
@@ -1170,16 +1170,16 @@ function ThesisEditorForm({
               }
               placeholder="현재 무엇이 사실일 가능성이 높다고 보는가?"
               rows={4}
-              className="resize-none border-white/10 bg-black/20 text-sm leading-6 text-slate-100 placeholder:text-slate-600 focus-visible:border-cyan-300/50 focus-visible:ring-cyan-300/15"
+              className="resize-none border-border bg-background text-sm leading-6 text-foreground placeholder:text-muted-foreground focus-visible:border-info/50 focus-visible:ring-info/15"
             />
           </div>
 
           <div className="space-y-2 sm:col-span-2">
             <div className="flex items-center gap-2">
-              <Label htmlFor={falsifierId} className="text-xs text-slate-300">
+              <Label htmlFor={falsifierId} className="text-xs text-foreground">
                 반증 조건
               </Label>
-              <Tag className="size-3 text-rose-300" aria-hidden="true" />
+              <Tag className="size-3 text-destructive" aria-hidden="true" />
             </div>
             <Textarea
               id={falsifierId}
@@ -1192,16 +1192,16 @@ function ThesisEditorForm({
               }
               placeholder="어떤 사실이 확인되면 이 가설을 틀렸다고 볼 것인가?"
               rows={4}
-              className="resize-none border-white/10 bg-black/20 text-sm leading-6 text-slate-100 placeholder:text-slate-600 focus-visible:border-cyan-300/50 focus-visible:ring-cyan-300/15"
+              className="resize-none border-border bg-background text-sm leading-6 text-foreground placeholder:text-muted-foreground focus-visible:border-info/50 focus-visible:ring-info/15"
             />
           </div>
         </div>
 
-        <DialogFooter className="m-0 border-white/10 bg-white/[0.02] px-5 py-4 sm:px-6">
+        <DialogFooter className="m-0 border-border bg-muted/60 px-5 py-4 sm:px-6">
           <Button
             type="button"
             variant="ghost"
-            className="text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
+            className="text-muted-foreground hover:bg-muted/60 hover:text-foreground"
             onClick={() => onOpenChange(false)}
           >
             취소
@@ -1209,7 +1209,7 @@ function ThesisEditorForm({
           <Button
             type="submit"
             disabled={!valid}
-            className="bg-cyan-300 text-slate-950 hover:bg-cyan-200"
+            className="bg-info text-primary-foreground hover:bg-info/90"
           >
             {initialThesis ? '변경 저장' : '가설 저장'}
           </Button>

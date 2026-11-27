@@ -4,12 +4,24 @@ import {
   CalendarRange,
   ChartNoAxesCombined,
   Crosshair,
+  House,
   Orbit,
 } from 'lucide-react';
 
-import type { EvidenceKind, Signal, ThesisRevision } from '@/lib/observatory';
+import type {
+  DashboardSnapshot,
+  EvidenceKind,
+  Signal,
+  ThesisRevision,
+} from '@/lib/observatory';
 
-export type SectionKey = 'today' | 'world' | 'market' | 'field' | 'journal';
+export type SectionKey =
+  | 'today'
+  | 'observations'
+  | 'world'
+  | 'market'
+  | 'field'
+  | 'journal';
 export type SignalMark = 'important' | 'verify' | 'irrelevant';
 export type NoteKind =
   | '직접 봄'
@@ -114,8 +126,16 @@ export const fieldStages = ['발견', '검토', '등록', '준비', '방문', '�
 export const navItems: NavItem[] = [
   {
     id: 'today',
-    label: '오늘의 관측',
+    label: '마이페이지',
     shortLabel: '오늘',
+    description: '아리아 브리핑과 일정',
+    index: '00',
+    icon: House,
+  },
+  {
+    id: 'observations',
+    label: '오늘의 관측',
+    shortLabel: '관측',
     description: '15분 브리핑',
     index: '01',
     icon: Crosshair,
@@ -159,6 +179,11 @@ export const sectionMeta: Record<
   { eyebrow: string; title: string; description: string }
 > = {
   today: {
+    eyebrow: 'ARIA BRIEFING',
+    title: '마이페이지',
+    description: '오늘의 일정과 할 일, 내게 필요한 변화를 모아 봅니다.',
+  },
+  observations: {
     eyebrow: 'DAILY INTELLIGENCE',
     title: '오늘의 관측',
     description: '중요한 변화만 판별하고 현실로 돌아갑니다.',
@@ -294,26 +319,63 @@ export function formatKstDateTime(value: string) {
   }).format(date);
 }
 
-export function relativeDay(dateLabel: string) {
+const kstDateFormatter = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Seoul',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+export function kstDateKey(value?: string) {
+  if (!value) return '';
+  const date = new Date(value);
+  return Number.isNaN(date.valueOf()) ? '' : kstDateFormatter.format(date);
+}
+
+export function observationSummary(signal: Signal) {
+  const summary = signal.summary.trim();
+  return signal.hasSourceSummary === false || summary === signal.title.trim()
+    ? ''
+    : summary;
+}
+
+export function selectObservationSignals({
+  observationDate,
+  signals,
+}: DashboardSnapshot) {
+  const day = observationDate.replaceAll('.', '-');
+  const publishedToday: Signal[] = [];
+  const otherSignals: Signal[] = [];
+
+  for (const signal of signals) {
+    const group = signal.evidence.some(
+      (evidence) => kstDateKey(evidence.publishedAt) === day,
+    )
+      ? publishedToday
+      : otherSignals;
+    group.push(signal);
+  }
+
+  const selected = [...publishedToday, ...otherSignals].slice(0, 5);
+  const leadCandidates = publishedToday.length
+    ? selected.slice(0, publishedToday.length)
+    : selected;
+  const lead = leadCandidates.find(observationSummary);
+  return lead
+    ? [lead, ...selected.filter((signal) => signal !== lead)]
+    : selected;
+}
+
+export function relativeDay(dateLabel: string, now = new Date()) {
   const matches = [...dateLabel.matchAll(/(20\d{2})\D+(\d{1,2})\D+(\d{1,2})/g)];
-  if (!matches.length) return null;
+  if (!matches.length || Number.isNaN(now.valueOf())) return null;
   const toDate = (matched: RegExpMatchArray) =>
     new Date(
       `${matched[1]}-${matched[2].padStart(2, '0')}-${matched[3].padStart(2, '0')}T00:00:00+09:00`,
     );
   const target = toDate(matches[0]);
   const end = matches[1] ? toDate(matches[1]) : undefined;
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'Asia/Seoul',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(new Date());
-  const part = (type: Intl.DateTimeFormatPartTypes) =>
-    parts.find((item) => item.type === type)?.value ?? '';
-  const today = new Date(
-    `${part('year')}-${part('month')}-${part('day')}T00:00:00+09:00`,
-  );
+  const today = new Date(`${kstDateFormatter.format(now)}T00:00:00+09:00`);
   if (end && target <= today && today <= end) return '진행 중';
   const days = Math.ceil((target.valueOf() - today.valueOf()) / 86_400_000);
   if (days === 0) return '오늘';
@@ -323,23 +385,23 @@ export function relativeDay(dateLabel: string) {
 
 export function stateTone(state: string) {
   if (['정상', '강화', '등록 가능', '일부 확인'].includes(state)) {
-    return 'border-emerald-400/25 bg-emerald-400/10 text-emerald-300';
+    return 'border-success/25 bg-success/10 text-success';
   }
   if (['오류', '약화', '마감 임박'].includes(state)) {
-    return 'border-rose-400/25 bg-rose-400/10 text-rose-300';
+    return 'border-destructive/25 bg-destructive/10 text-destructive';
   }
   if (['설정 필요', '지연', '확인 필요', '검토 중'].includes(state)) {
-    return 'border-amber-400/25 bg-amber-400/10 text-amber-200';
+    return 'border-warning/25 bg-warning/10 text-warning';
   }
-  return 'border-sky-400/25 bg-sky-400/10 text-sky-200';
+  return 'border-info/25 bg-info/10 text-info';
 }
 
 export const evidenceTone: Record<EvidenceKind, string> = {
-  '1차 기록·공시': 'border-emerald-400/25 bg-emerald-400/[0.07]',
-  '출처의 주장': 'border-slate-400/20 bg-slate-400/[0.06]',
-  '직접 관찰': 'border-cyan-400/25 bg-cyan-400/[0.07]',
-  'AI의 추론': 'border-sky-400/25 bg-sky-400/[0.07]',
-  '나의 가설': 'border-amber-400/25 bg-amber-400/[0.07]',
+  '1차 기록·공시': 'border-success/25 bg-success/[0.07]',
+  '출처의 주장': 'border-border bg-muted',
+  '직접 관찰': 'border-primary/25 bg-primary/[0.07]',
+  'AI의 추론': 'border-info/25 bg-info/[0.07]',
+  '나의 가설': 'border-warning/25 bg-warning/[0.07]',
 };
 
 export function evidenceLabel(signal: Signal) {
