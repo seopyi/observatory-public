@@ -11,6 +11,10 @@ const localBindingConfig = {
   vars: {
     INTELLIGENCE_API_URL:
       process.env.INTELLIGENCE_API_URL ?? 'http://127.0.0.1:4010',
+    ARIA_API_URL: process.env.ARIA_API_URL ?? 'http://127.0.0.1:8000',
+    ARIA_WEB_URL: process.env.ARIA_WEB_URL ?? 'http://127.0.0.1:8000/web',
+    CODEX_USAGE_URL:
+      process.env.CODEX_USAGE_URL ?? 'http://127.0.0.1:4327/usage',
   },
   d1_databases: [],
   r2_buckets: [],

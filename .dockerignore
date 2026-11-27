@@ -9,6 +9,8 @@ dist
 work
 outputs
 .local
+/public/github-weekly/reports.json
+/.github-weekly-report-*
 tsconfig.tsbuildinfo
 .env
 .env.*

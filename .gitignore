@@ -40,6 +40,8 @@ next-env.d.ts
 /.wrangler/
 /outputs/
 /work/
+/public/github-weekly/reports.json
+/.github-weekly-report-*
 
 # database dumps and backups (never commit; they are large and hold live state)
 *.dump
