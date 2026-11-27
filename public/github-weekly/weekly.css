@@ -1,0 +1,166 @@
+:root {
+  color-scheme: light;
+  --background: #f5f6f3;
+  --ink: #26352f;
+  --muted: #52645a;
+  --accent: #28675d;
+  --line: #d9e1d9;
+  font-family:
+    Pretendard, 'Noto Sans KR', 'Apple SD Gothic Neo', system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--background);
+}
+
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+}
+a {
+  color: var(--accent);
+  text-underline-offset: 0.2em;
+}
+a:hover {
+  text-decoration-thickness: 2px;
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+}
+
+.wrap {
+  width: min(100% - 2rem, 52rem);
+  margin-inline: auto;
+}
+
+.masthead {
+  border-bottom: 1px solid var(--line);
+  background: #fff;
+}
+.masthead .wrap {
+  padding-block: 1.1rem;
+}
+.masthead a {
+  font-size: 0.9rem;
+  font-weight: 650;
+  text-decoration: none;
+}
+.masthead a:hover {
+  text-decoration: underline;
+}
+
+main {
+  padding-block: clamp(2rem, 6vw, 4rem) 3rem;
+}
+.report-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: 1rem;
+}
+h1 {
+  margin: 0;
+  font-size: clamp(1.8rem, 6vw, 3rem);
+  letter-spacing: -0.06em;
+}
+.report-header p,
+#status {
+  color: var(--muted);
+  line-height: 1.65;
+}
+.report-header p {
+  margin: 0.6rem 0 0;
+}
+label {
+  display: block;
+  margin-bottom: 0.3rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+select {
+  max-width: 100%;
+  padding: 0.55rem;
+  background: #fff;
+  border: 1px solid #a6b6aa;
+  border-radius: 0.35rem;
+  color: inherit;
+  font: inherit;
+}
+
+.report-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  margin-top: 2.2rem;
+  padding-bottom: 0.85rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.report-meta h2 {
+  margin: 0;
+  font-size: 1.1rem;
+}
+.report-meta a {
+  font-size: 0.82rem;
+}
+#repositories {
+  margin: 0;
+  padding-left: 1.9rem;
+  list-style-type: decimal-leading-zero;
+}
+#repositories li {
+  padding: 1.05rem 0 1.05rem 0.5rem;
+  border-bottom: 1px solid var(--line);
+}
+#repositories li::marker {
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+.repo-heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.2rem 1rem;
+}
+.repo-heading h3 {
+  margin: 0;
+  font-size: 1rem;
+  overflow-wrap: anywhere;
+}
+.repo-heading a {
+  text-decoration: none;
+}
+.repo-heading a:hover {
+  text-decoration: underline;
+}
+.metric {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.metric span,
+.repo-source,
+.method {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.repo-summary {
+  margin: 0.45rem 0;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.repo-source {
+  margin: 0;
+}
+.method {
+  margin: 1.25rem 0 0;
+  line-height: 1.65;
+}

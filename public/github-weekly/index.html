@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="이번 주 GitHub에서 스타가 늘어난 공개 레포와 주요 기능을 확인합니다." />
+    <title>GitHub 인기 레포 · 개인 세계 관측소</title>
+    <link rel="icon" href="/favicon.svg" />
+    <link rel="stylesheet" href="./weekly.css" />
+    <script type="module" src="./weekly.js"></script>
+  </head>
+  <body>
+    <header class="masthead">
+      <div class="wrap">
+        <a href="/">← 개인 세계 관측소</a>
+      </div>
+    </header>
+    <main class="wrap">
+      <header class="report-header">
+        <div>
+          <h1>GitHub 인기 레포</h1>
+          <p>매주 토요일, 스타가 늘어난 공개 레포의 쓰임새와 주요 기능을 살펴봅니다.</p>
+        </div>
+        <div id="archive-control" hidden>
+          <label for="issue-date">발행일</label>
+          <select id="issue-date"></select>
+        </div>
+      </header>
+      <p id="status" role="status">리포트를 불러오는 중입니다.</p>
+      <noscript><p>리포트를 보려면 JavaScript를 활성화해 주세요.</p></noscript>
+      <section id="report" aria-labelledby="report-date" hidden>
+        <div class="report-meta">
+          <h2 id="report-date"></h2>
+          <a href="https://github.com/trending?since=weekly">GitHub 주간 Trending ↗</a>
+        </div>
+        <ol id="repositories"></ol>
+        <p class="method">
+          7일 순증은 지난주와 비교한 누적 스타 수의 차이입니다.
+          Trending 주간 스타는 GitHub가 주간 Trending 목록에 표시한 수치입니다.
+        </p>
+      </section>
+    </main>
+  </body>
+</html>
